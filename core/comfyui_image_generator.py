@@ -179,12 +179,15 @@ def generate_image_comfyui(prompt: str, output_path: str, negative_prompt: str =
 
         # Set random seed if provided
         if seed is not None:
-            # Find KSampler or RandomNoise node to set seed
+            # Find KSampler or RandomNoise node to set seed. KSamplerAdvanced
+            # may expose either input name depending on the graph layout
             for node_id, node_data in api_format.items():
                 class_type = node_data.get("class_type", "")
                 if class_type in ["KSampler", "KSamplerAdvanced"]:
                     if "seed" in node_data.get("inputs", {}):
                         api_format[node_id]["inputs"]["seed"] = seed
+                    elif "noise_seed" in node_data.get("inputs", {}):
+                        api_format[node_id]["inputs"]["noise_seed"] = seed
                 elif class_type == "RandomNoise":
                     if "noise_seed" in node_data.get("inputs", {}):
                         api_format[node_id]["inputs"]["noise_seed"] = seed

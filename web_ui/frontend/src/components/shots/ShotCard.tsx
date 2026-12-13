@@ -220,6 +220,21 @@ export function ShotCard({
     });
     return map;
   }, [characters]);
+  // Variant sheets per character: alternate looks that replace the base sheet
+  // on the scenes they cover (mirrors sync_shot_video_refs' routing)
+  const charVariantToRefs = useMemo(() => {
+    const map = new Map<string, Array<{ variantName: string; scenes: number[]; ref: string }>>();
+    (characters || []).forEach((c) => {
+      const entries: Array<{ variantName: string; scenes: number[]; ref: string }> = [];
+      (c.variants || []).forEach((v) => {
+        if (v.name && v.reference_image_path) {
+          entries.push({ variantName: v.name, scenes: v.scenes || [], ref: v.reference_image_path });
+        }
+      });
+      if (c.name && entries.length) map.set(normKey(c.name), entries);
+    });
+    return map;
+  }, [characters]);
   const propNameToRef = useMemo(() => {
     const map = new Map<string, string>();
     (storyProps || []).forEach((p) => {
@@ -234,7 +249,20 @@ export function ShotCard({
       name,
       (characters || []).filter((c) => c.character_reference_image_path).map((c) => c.name)
     );
-    return match ? charNameToRef.get(normKey(match)) || null : null;
+    if (!match) return null;
+    // Variant routing, same priority as sync_shot_video_refs: this shot's
+    // manual override wins, then the variant covering this scene, then base
+    const overrides = shot.character_variants || {};
+    const wanted = overrides[match];
+    const variants = charVariantToRefs.get(normKey(match)) || [];
+    if (wanted) {
+      const hit = variants.find((v) => v.variantName.toLowerCase() === wanted.toLowerCase());
+      if (hit) return hit.ref;
+    } else if (shot.scene_id !== null && shot.scene_id !== undefined) {
+      const sceneHit = variants.find((v) => v.scenes.includes(shot.scene_id as number));
+      if (sceneHit) return sceneHit.ref;
+    }
+    return charNameToRef.get(normKey(match)) || null;
   };
   const propRefFor = (name: string) => {
     const match = resolveReferenceName(name, (storyProps || []).map((p) => p.name));
@@ -254,6 +282,10 @@ export function ShotCard({
     (characters || []).forEach((c) => {
       const ref = projectMediaRef(projectId, c.character_reference_image_path);
       if (ref && c.name) map.set(ref, { label: `${c.name} — character sheet`, kind: "character", name: c.name });
+      (c.variants || []).forEach((v) => {
+        const vref = projectMediaRef(projectId, v.reference_image_path);
+        if (vref && c.name) map.set(vref, { label: `${c.name} — ${v.name} sheet`, kind: "character", name: c.name });
+      });
     });
     (storyProps || []).forEach((p) => {
       const ref = projectMediaRef(projectId, p.reference_image_path);
@@ -332,14 +364,6 @@ export function ShotCard({
     }
   }, [shot]);
 
-  // A different clip (mode or variation switched, video regenerated) starts
-  // clean: no hover playback carried over, controls visible
-  useEffect(() => {
-    hoverPlayedRef.current = false;
-    pinnedRef.current = false;
-    setShowControls(true);
-  }, [shot.video_path, shot.is_flfi2v ? activeVideoMode : null]);
-
   // Regeneration modal state
   const [showRegenModal, setShowRegenModal] = useState<
     "image" | "video" | "soundfx" | "music" | null
@@ -361,19 +385,6 @@ export function ShotCard({
   const [isVideoUploading, setIsVideoUploading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [cacheBuster, setCacheBuster] = useState(Date.now());
-  // Set while hover started the preview video: its playback stops at the
-  // mouse-out edge. A click clears it — a clicked clip keeps playing after
-  // the mouse leaves.
-  const hoverPlayedRef = useRef(false);
-  // Set once a click has taken the clip over from hover: from then on the
-  // native controls stay available on mouse-over
-  const pinnedRef = useRef(false);
-  // Whether the clip was playing at pointer-down, to detect a browser that
-  // pauses it as part of the surface click and undo that pause
-  const clickPlayingRef = useRef(false);
-  // The native player controls: hidden while an un-clicked clip plays via
-  // mouse-over, shown again on click and when idle
-  const [showControls, setShowControls] = useState(true);
   const [showGalleryModal, setShowGalleryModal] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
   const [saveLibOpen, setSaveLibOpen] = useState(false);
@@ -1251,16 +1262,19 @@ export function ShotCard({
             )}
             {shotCharacters.length > 0 && shotCharacters.map((name) => {
               const charRef = charRefFor(name);
+              const variantOverride = shot.character_variants?.[name];
               return (
                 <span
                   key={name}
                   className={cn(
-                    "inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium max-w-[140px]",
+                    "inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium max-w-[160px]",
                     charRef
                       ? "bg-primary/10 text-primary cursor-pointer hover:bg-primary/20"
                       : "bg-muted text-muted-foreground cursor-default"
                   )}
-                  title={charRef ? `${name} — character reference (hover to preview, click to enlarge)` : 'Characters in this shot'}
+                  title={variantOverride
+                    ? `${name} — variant "${variantOverride}" (hover to preview, click to enlarge)`
+                    : charRef ? `${name} — character reference (hover to preview, click to enlarge)` : 'Characters in this shot'}
                   {...(charRef
                     ? {
                         ...previewHandlers(getMediaUrl(charRef), `Character reference — ${name}`),
@@ -1272,7 +1286,7 @@ export function ShotCard({
                     : {})}
                 >
                   <User className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{name}</span>
+                  <span className="truncate">{variantOverride ? `${name} · ${variantOverride}` : name}</span>
                 </span>
               );
             })}
@@ -1466,67 +1480,10 @@ export function ShotCard({
                 key={shot.is_flfi2v ? activeVideoMode : shot.video_path}
                 src={cachedVideoUrl}
                 poster={cachedImageUrl}
-                controls={showControls}
-                muted
+                controls
                 loop
                 playsInline
                 className="w-full h-full object-cover"
-                onMouseEnter={(e) => {
-                  const video = e.currentTarget;
-                  // Only a paused clip plays on hover; one already playing
-                  // (user-started) is left alone. Until the clip is clicked,
-                  // hover playback runs without the native controls.
-                  if (video.paused) {
-                    hoverPlayedRef.current = true;
-                    if (!pinnedRef.current) setShowControls(false);
-                    video.play().catch(() => {
-                      hoverPlayedRef.current = false;
-                      setShowControls(true);
-                    });
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  const video = e.currentTarget;
-                  // Hover playback stops at the edge; a clicked clip does not
-                  if (hoverPlayedRef.current && !video.paused) video.pause();
-                  hoverPlayedRef.current = false;
-                  setShowControls(true);
-                }}
-                onPointerDown={(e) => {
-                  clickPlayingRef.current = !e.currentTarget.paused;
-                }}
-                onClick={(e) => {
-                  const video = e.currentTarget;
-                  // A click hands the clip to the user: its controls stay on
-                  // from here on, on mouse-over included
-                  pinnedRef.current = true;
-                  setShowControls(true);
-                  const wasHover = hoverPlayedRef.current;
-                  hoverPlayedRef.current = false;
-                  const pausedBefore = !clickPlayingRef.current;
-                  const browserActed = video.paused !== pausedBefore;
-                  if (browserActed) {
-                    // The browser flipped the state as part of the click and
-                    // that is what the click meant — except a hover-started
-                    // clip, whose first click must keep it playing
-                    if (video.paused && wasHover) video.play().catch(() => {});
-                    return;
-                  }
-                  if (video.paused) {
-                    // Paused: click plays, and mouse-out will not pause it
-                    video.play().catch(() => {});
-                  } else if (wasHover) {
-                    // First click on a hover-started clip pins it; a browser
-                    // that pauses after the handlers has its pause undone
-                    // once the click settles
-                    setTimeout(() => {
-                      if (video.paused) video.play().catch(() => {});
-                    }, 0);
-                  } else {
-                    // Clicked again on a clicked clip: pause
-                    video.pause();
-                  }
-                }}
               />
             ) : cachedImageUrl ? (
               <img
@@ -1852,6 +1809,13 @@ export function ShotCard({
         defaultPromptOverride={defaultPromptOverride}
         defaultSoundFXPrompt={shot.soundfx_prompt || shot.motion_prompt}
         defaultMusicPrompt={shot.music_prompt || ""}
+        defaultSeed={
+          showRegenModal === "image" ? shot.image_seed
+            : showRegenModal === "video" ? shot.video_seed
+            : showRegenModal === "soundfx" ? shot.soundfx_seed
+            : showRegenModal === "music" ? shot.music_seed
+            : null
+        }
         onSubmit={(config) => {
           // Use ID if available, otherwise index (string or number)
           const shotIdOrIndex = shot.id || shot.index;
@@ -1871,6 +1835,7 @@ export function ShotCard({
               geminiMode: config.gemini_mode,
               geminiModel: config.gemini_model,
               geminiThinking: config.gemini_thinking,
+              flowModel: config.flow_model,
             });
             toast.info("Image regeneration started", {
               description: `Shot ${shot.index}${shot.is_flfi2v && imageVariant ? ` (${imageVariant.toUpperCase()})` : ""} image is being generated.`,
@@ -1894,6 +1859,7 @@ export function ShotCard({
               geminiThinking: config.gemini_thinking,
               soundfxWorkflow: config.soundfxWorkflow,
               soundfxPrompt: config.soundfxPrompt,
+              seed: config.seed === "" ? undefined : config.seed,
             });
             setActiveTab("video");
             toast.info("Video regeneration started", {
@@ -1905,6 +1871,7 @@ export function ShotCard({
               force: config.force || false,
               workflow: config.soundfxWorkflow,
               promptOverride: config.soundfxPrompt,
+              seed: config.seed === "" ? undefined : config.seed,
             });
             toast.info("Sound FX generation started", {
               description: `Shot ${shot.index} sound FX is being generated.`,
@@ -1916,6 +1883,7 @@ export function ShotCard({
               mode: config.musicMode,
               workflow: config.musicWorkflow,
               promptOverride: config.musicPrompt,
+              seed: config.seed === "" ? undefined : config.seed,
             });
             toast.info("Music generation started", {
               description: `Shot ${shot.index} music is being generated.`,
@@ -2056,8 +2024,7 @@ export function ShotCard({
                               className="w-full h-full object-cover"
                               muted
                               loop
-                              onMouseEnter={(e) => { e.currentTarget.play(); }}
-                              onMouseLeave={(e) => { e.currentTarget.pause(); }}
+                              controls
                             />
                           ) : (
                             <img

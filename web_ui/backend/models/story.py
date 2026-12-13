@@ -30,6 +30,21 @@ class YouTubeMetadata(BaseModel):
     description_preview: Optional[str] = Field(default=None, description="First 200 characters of description")
 
 
+class CharacterVariant(BaseModel):
+    """An alternate reference sheet for a character — a different outfit,
+    weapon state or appearance mode (e.g. 'battle-worn', 'with-ember').
+
+    A variant REPLACES the base sheet in the character's <Picture> slot on
+    shots (never adds one): sync_shot_video_refs picks the variant whose
+    `scenes` list contains the shot's scene (auto assignment), while
+    shot['character_variants'] overrides that per shot (manual assignment).
+    """
+    name: str = Field(..., description="Variant name, unique per character (e.g. 'battle-worn')")
+    image_prompt: Optional[str] = Field(default=None, description="Full sheet prompt for this look")
+    reference_image_path: Optional[str] = Field(default=None, description="Path to this variant's reference sheet image")
+    scenes: List[int] = Field(default_factory=list, description="Scene IDs where this variant auto-applies (empty = manual only)")
+
+
 class Character(BaseModel):
     """Character model for ThenVsNow projects"""
     name: str = Field(..., description="Character/Actor name")
@@ -42,13 +57,14 @@ class Character(BaseModel):
     now_reference_image_path: Optional[str] = Field(default=None, description="Path to NOW reference photo for facial consistency")
     then_age: Optional[int] = Field(default=None, description="Age of character/actor during the 'Then' period")
     now_age: Optional[int] = Field(default=None, description="Current age of character/actor")
-    
+
     # Non ThenVsNow Fields
     image_prompt: Optional[str] = Field(default=None, description="Combined character prompt (face and body)")
     character_reference_image_path: Optional[str] = Field(default=None, description="Path to character reference image")
     voice_type: Optional[str] = Field(default=None, description="Character voice type")
     personality: Optional[str] = Field(default=None, description="Character personality")
     attire: Optional[str] = Field(default=None, description="Character attire")
+    variants: Optional[List[CharacterVariant]] = Field(default=None, description="Alternate reference sheets (outfits, weapon states); a variant whose 'scenes' list contains a shot's scene replaces the base sheet there")
 
 
 class Prop(BaseModel):
@@ -88,6 +104,10 @@ class Scene(BaseModel):
     music_path: Optional[str] = Field(default=None, description="Active music audio path")
     music_paths: List[str] = Field(default_factory=list, description="All music audio variations")
     music_generated: bool = Field(default=False, description="Whether music has been generated")
+    # Sticky generation seeds (ComfyUI reproducibility): rolled randomly on
+    # first generation, then reused; a request-level seed overrides both.
+    narration_seed: Optional[int] = Field(default=None, description="Seed used by the last (or next) ComfyUI TTS narration generation")
+    music_seed: Optional[int] = Field(default=None, description="Seed used by the last (or next) ComfyUI scene music generation")
     set_prompt: Optional[str] = Field(default=None, description="Movie set background prompt (for ThenVsNow)")
     scene_image_path: Optional[str] = Field(default=None, description="Path to generated scene/set image (for departure video last frame)")
     background_image_path: Optional[str] = Field(default=None, description="Path to scene background image (uploaded or AI-generated)")
@@ -145,6 +165,7 @@ class GenerateSceneNarrationRequest(BaseModel):
     tts_method: Optional[str] = Field(default=None, description="TTS method override")
     tts_workflow: Optional[str] = Field(default=None, description="TTS workflow key")
     voice: Optional[str] = Field(default=None, description="Voice override")
+    seed: Optional[int] = Field(default=None, description="Specific ComfyUI TTS seed (None = sticky scene seed, rolling a random one on first generation)")
 
 
 class GenerateSceneMusicRequest(BaseModel):
@@ -153,6 +174,7 @@ class GenerateSceneMusicRequest(BaseModel):
     mode: Optional[str] = Field(default=None, description="Music generation mode: 'comfyui' or 'geminiweb' (None = config default)")
     workflow: Optional[str] = Field(default=None, description="Specific music workflow to use (comfyui mode)")
     prompt_override: Optional[str] = Field(default=None, description="Override the scene music prompt")
+    seed: Optional[int] = Field(default=None, description="Specific ComfyUI seed (None = sticky scene seed, rolling a random one on first generation)")
 
 
 class BatchGenerateNarrationRequest(BaseModel):
@@ -161,6 +183,7 @@ class BatchGenerateNarrationRequest(BaseModel):
     tts_method: Optional[str] = None
     tts_workflow: Optional[str] = None
     voice: Optional[str] = None
+    seed: Optional[int] = Field(default=None, description="Specific ComfyUI TTS seed applied to every scene (None = per-scene sticky seeds)")
 
 
 class SelectSceneNarrationRequest(BaseModel):
@@ -178,3 +201,5 @@ class BackgroundGenerationRequest(BaseModel):
     workflow: Optional[str] = Field(default=None, description="ComfyUI workflow override")
     image_model: Optional[str] = Field(default=None, description="Image model selection")
     background_style: Optional[str] = Field(default=None, description="Named-style text (styles.json) appended to the end of the background prompt")
+    template: Optional[str] = Field(default=None, description="System sheet prompt template name (templates/ folder, Backgrounds kind) — rendered with {description}/{Style} filled, replaces the built-in grid")
+    template_values: Optional[Dict[str, str]] = Field(default=None, description="User-filled template placeholder values (e.g. the chosen Style)")

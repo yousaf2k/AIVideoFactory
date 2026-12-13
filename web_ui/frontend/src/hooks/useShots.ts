@@ -78,8 +78,8 @@ export function useGenerateImage(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ shotIdOrIndex, force, imageMode, imageWorkflow, seed, promptOverride, imageVariant, geminiMode, geminiModel, geminiThinking }: { shotIdOrIndex: string | number; force?: boolean; imageMode?: string; imageWorkflow?: string; seed?: number; promptOverride?: string; imageVariant?: string; geminiMode?: string; geminiModel?: string; geminiThinking?: string }) =>
-      api.generateShotImage(projectId, shotIdOrIndex, force, imageMode, imageWorkflow, seed, promptOverride, imageVariant, geminiMode, geminiModel, geminiThinking),
+    mutationFn: ({ shotIdOrIndex, force, imageMode, imageWorkflow, seed, promptOverride, imageVariant, geminiMode, geminiModel, geminiThinking, flowModel }: { shotIdOrIndex: string | number; force?: boolean; imageMode?: string; imageWorkflow?: string; seed?: number; promptOverride?: string; imageVariant?: string; geminiMode?: string; geminiModel?: string; geminiThinking?: string; flowModel?: string }) =>
+      api.generateShotImage(projectId, shotIdOrIndex, force, imageMode, imageWorkflow, seed, promptOverride, imageVariant, geminiMode, geminiModel, geminiThinking, flowModel),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -92,8 +92,8 @@ export function useGenerateVideo(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ shotIdOrIndex, force, videoMode, videoWorkflow, videoVariant, appendImagePrompt, generateSoundFX, draftLowResVideo, promptOverride, resolution, geminiMode, soundfxWorkflow, soundfxPrompt, geminiModel, geminiThinking, noMusic }: { shotIdOrIndex: string | number; force?: boolean; videoMode?: string; videoWorkflow?: string; videoVariant?: string; appendImagePrompt?: string; generateSoundFX?: boolean; draftLowResVideo?: boolean; promptOverride?: string; resolution?: string; geminiMode?: string; soundfxWorkflow?: string; soundfxPrompt?: string; geminiModel?: string; geminiThinking?: string; noMusic?: boolean }) =>
-      api.generateShotVideo(projectId, shotIdOrIndex, force, videoMode, videoWorkflow, videoVariant, appendImagePrompt, generateSoundFX, draftLowResVideo, promptOverride, resolution, geminiMode, soundfxWorkflow, soundfxPrompt, geminiModel, geminiThinking, noMusic),
+    mutationFn: ({ shotIdOrIndex, force, videoMode, videoWorkflow, videoVariant, appendImagePrompt, generateSoundFX, draftLowResVideo, promptOverride, resolution, geminiMode, soundfxWorkflow, soundfxPrompt, geminiModel, geminiThinking, noMusic, seed }: { shotIdOrIndex: string | number; force?: boolean; videoMode?: string; videoWorkflow?: string; videoVariant?: string; appendImagePrompt?: string; generateSoundFX?: boolean; draftLowResVideo?: boolean; promptOverride?: string; resolution?: string; geminiMode?: string; soundfxWorkflow?: string; soundfxPrompt?: string; geminiModel?: string; geminiThinking?: string; noMusic?: boolean; seed?: number }) =>
+      api.generateShotVideo(projectId, shotIdOrIndex, force, videoMode, videoWorkflow, videoVariant, appendImagePrompt, generateSoundFX, draftLowResVideo, promptOverride, resolution, geminiMode, soundfxWorkflow, soundfxPrompt, geminiModel, geminiThinking, noMusic, seed),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -106,8 +106,8 @@ export function useGenerateSoundFX(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ shotIdOrIndex, force, workflow, promptOverride }: { shotIdOrIndex: string | number; force?: boolean; workflow?: string; promptOverride?: string }) =>
-      api.generateSoundFX(projectId, shotIdOrIndex, force, workflow, promptOverride),
+    mutationFn: ({ shotIdOrIndex, force, workflow, promptOverride, seed }: { shotIdOrIndex: string | number; force?: boolean; workflow?: string; promptOverride?: string; seed?: number }) =>
+      api.generateSoundFX(projectId, shotIdOrIndex, force, workflow, promptOverride, seed),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -120,8 +120,8 @@ export function useGenerateShotMusic(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ shotIdOrIndex, force, mode, workflow, promptOverride }: { shotIdOrIndex: string | number; force?: boolean; mode?: string; workflow?: string; promptOverride?: string }) =>
-      api.generateMusic(projectId, shotIdOrIndex, force, mode, workflow, promptOverride),
+    mutationFn: ({ shotIdOrIndex, force, mode, workflow, promptOverride, seed }: { shotIdOrIndex: string | number; force?: boolean; mode?: string; workflow?: string; promptOverride?: string; seed?: number }) =>
+      api.generateMusic(projectId, shotIdOrIndex, force, mode, workflow, promptOverride, seed),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -134,7 +134,7 @@ export function useGenerateSceneMusic(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ sceneId, config }: { sceneId: number; config?: { force?: boolean; mode?: string; workflow?: string; prompt_override?: string } }) =>
+    mutationFn: ({ sceneId, config }: { sceneId: number; config?: { force?: boolean; mode?: string; workflow?: string; prompt_override?: string; seed?: number } }) =>
       api.generateSceneMusic(projectId, sceneId, config),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
@@ -353,7 +353,7 @@ export function useGenerateSceneNarration(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ sceneIndex, config }: { sceneIndex: number; config: { tts_method?: string, tts_workflow?: string, voice?: string } }) =>
+    mutationFn: ({ sceneIndex, config }: { sceneIndex: number; config: { tts_method?: string, tts_workflow?: string, voice?: string, seed?: number } }) =>
       api.generateSceneNarration(projectId, sceneIndex, config),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });

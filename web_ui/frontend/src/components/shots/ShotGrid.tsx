@@ -15,6 +15,7 @@ import {
   DEFAULT_GEMINI_THINKING,
   decodeLegacyGeminiMode,
 } from "@/lib/geminiModes";
+import { FLOW_MODELS, DEFAULT_FLOW_MODEL } from "@/lib/flowModes";
 import { useUpdateShots } from "@/hooks/useShots";
 import { usePersistedState } from "@/hooks/usePersistedState";
 import { useProject } from "@/hooks/useProjects";
@@ -189,6 +190,7 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
   // Overrides state — persisted per project so bulk-generation settings survive a relaunch
   const [imageMode, setImageMode] = usePersistedState<string>(`batch_image_mode_${projectId}`, "comfyui");
   const [imageWorkflow, setImageWorkflow] = usePersistedState<string>(`batch_image_workflow_${projectId}`, "flux2");
+  const [flowModel, setFlowModel] = usePersistedState<string>(`batch_flow_model_${projectId}`, DEFAULT_FLOW_MODEL);
   const [videoWorkflow, setVideoWorkflow] = usePersistedState<string>(`batch_video_workflow_${projectId}`, "wan22");
   const [videoMode, setVideoMode] = usePersistedState<string>(`batch_video_mode_${projectId}`, "comfyui");
   const [batchSkipImages, setBatchSkipImages] = usePersistedState<boolean>(`batch_skip_images_${projectId}`, true);
@@ -315,6 +317,11 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
     const legacyPair = decodeLegacyGeminiMode(localStorage.getItem(`gemini_mode_${projectId}`));
     setGeminiModel(savedModel || legacyPair.model || globalConfig?.geminiweb_model || DEFAULT_GEMINI_MODEL);
     setGeminiThinking(savedThinking || legacyPair.thinking || globalConfig?.geminiweb_thinking || DEFAULT_GEMINI_THINKING);
+
+    // Flow model: apply the global default only when the user hasn't picked one
+    if (!localStorage.getItem(`batch_flow_model_${projectId}`)) {
+      setFlowModel(globalConfig?.flow_image_model || DEFAULT_FLOW_MODEL);
+    }
 
     const savedSoundfxWf = localStorage.getItem(`batch_soundfx_workflow_${projectId}`);
     if (savedSoundfxWf) {
@@ -525,6 +532,7 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
           force_videos: true,
           image_mode: imageMode,
           image_workflow: imageWorkflow,
+          flow_model: imageMode === "flow" ? flowModel : undefined,
           video_mode: videoMode,
           video_workflow: videoWorkflow,
           queue_setting: queueSetting,
@@ -557,6 +565,7 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
           force_images: !batchSkipImages,
           image_mode: imageMode,
           image_workflow: imageWorkflow,
+          flow_model: imageMode === "flow" ? flowModel : undefined,
           then_prompt_override: batchUseThenOverride ? batchThenPrompt : undefined,
           gemini_mode: `${geminiModel}|${geminiThinking}`,
           gemini_model: geminiModel,
@@ -1814,11 +1823,23 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
 
                   {imageMode === "flow" && (
                     <div className="rounded-md border border-border/50 p-3 space-y-1.5 text-xs">
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">Model</span>
-                        <span className="font-medium">
-                          {globalConfig?.flow_image_model || "Nano Banana 2.1"}
-                        </span>
+                      <div>
+                        <label className="block text-xs font-medium text-muted-foreground mb-1">
+                          Flow Model
+                        </label>
+                        <Select
+                          value={flowModel}
+                          onValueChange={(val) => setFlowModel(val)}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select Flow Model" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {FLOW_MODELS.map((m) => (
+                              <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Outputs</span>
@@ -1831,8 +1852,9 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                         <span className="font-medium">Off (default)</span>
                       </div>
                       <p className="text-[10px] text-muted-foreground pt-1">
-                        Runs on flow.google.com in your browser. Defaults come
-                        from Global Configuration.
+                        Runs on flow.google.com in your browser. Defaults to{" "}
+                        {DEFAULT_FLOW_MODEL}; the Configuration page sets the
+                        fallback.
                       </p>
                     </div>
                   )}

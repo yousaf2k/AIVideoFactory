@@ -46,6 +46,8 @@ import {
 } from '@/hooks/useAssets';
 import { useProjects } from '@/hooks/useProjects';
 import { usePersistedState } from '@/hooks/usePersistedState';
+import { useQueryClient } from '@tanstack/react-query';
+import { api } from '@/services/api';
 import type { AssetEntry, AssetTreeNode, Character, Prop, ResolvedAssetRef, Scene, Shot } from '@/types';
 import { cn, getMediaUrl, projectMediaRef } from '@/lib/utils';
 
@@ -419,6 +421,7 @@ function StoryRefsTab({
 }) {
   const attach = useAddShotReferences(projectId, shotId);
   const detach = useRemoveShotReference(projectId, shotId);
+  const queryClient = useQueryClient();
   const attachedRefs = useMemo(() => new Set(attached.map((a) => a.ref)), [attached]);
 
   const handleToggle = (ref: string) => {
@@ -433,11 +436,18 @@ function StoryRefsTab({
   };
 
   const characterEntries = (characters || [])
-    .map((c) => ({
-      name: c.name || 'Character',
-      entry: storyRefEntry(projectId, `${c.name || 'Character'} — character sheet`, c.character_reference_image_path),
-    }))
-    .filter((x) => x.entry !== null) as { name: string; entry: ResolvedAssetRef }[];
+    .flatMap((c) => {
+      const entries: { key: string; entry: ResolvedAssetRef }[] = [];
+      const base = storyRefEntry(projectId, `${c.name || 'Character'} — character sheet`, c.character_reference_image_path);
+      if (base) entries.push({ key: base.ref, entry: base });
+      for (const v of c.variants || []) {
+        const entry = storyRefEntry(projectId, `${c.name || 'Character'} — ${v.name}`, v.reference_image_path);
+        if (entry) entries.push({ key: entry.ref, entry });
+      }
+      return entries;
+    });
+
+  const variantCharacters = (characters || []).filter((c) => (c.variants || []).length > 0);
 
   const missingSheets = (characters || []).filter((c) => !projectMediaRef(projectId, c.character_reference_image_path));
 
@@ -493,6 +503,26 @@ function StoryRefsTab({
     </div>
   );
 
+  const [savingVariant, setSavingVariant] = useState<string | null>(null);
+  const setVariantOverride = async (characterName: string, variantName: string | null) => {
+    setSavingVariant(characterName);
+    try {
+      const next = { ...(shot.character_variants || {}) };
+      if (variantName) next[characterName] = variantName; else delete next[characterName];
+      await api.updateShot(projectId, shotId, {
+        character_variants: Object.keys(next).length > 0 ? next : {},
+      });
+      // The backend sync runs inside the update; refresh refs + shots
+      await queryClient.invalidateQueries({ queryKey: ['shot-refs', projectId, shotId] });
+      await queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
+      toast.success(variantName ? `Using "${variantName}" sheet on this shot` : 'Reverted to auto variant selection');
+    } catch (e) {
+      toast.error(`Failed to set variant: ${extractError(e)}`);
+    } finally {
+      setSavingVariant(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <p className="text-xs text-muted-foreground">
@@ -502,10 +532,36 @@ function StoryRefsTab({
 
       {renderGroup(
         'Characters',
-        characterEntries.map((x) => ({ key: x.entry.ref, entry: x.entry })),
+        characterEntries,
         missingSheets.length > 0
           ? `No reference sheet yet for: ${missingSheets.map((c) => c.name).join(', ')} — generate one from the project editor.`
           : 'No characters defined in the story.'
+      )}
+
+      {variantCharacters.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Variant Override (this shot)
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {variantCharacters.map((c) => (
+              <div key={c.name} className="flex items-center gap-2 text-xs">
+                <span className="truncate w-32 text-muted-foreground" title={c.name}>{c.name}</span>
+                <select
+                  className="flex-1 h-7 text-xs border border-border rounded-md bg-transparent px-1"
+                  value={shot.character_variants?.[c.name] || ''}
+                  onChange={(e) => setVariantOverride(c.name, e.target.value || null)}
+                  disabled={savingVariant === c.name}
+                >
+                  <option value="">Auto (by scene assignment)</option>
+                  {(c.variants || []).map((v) => (
+                    <option key={v.name} value={v.name}>{v.name}</option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       {renderGroup(

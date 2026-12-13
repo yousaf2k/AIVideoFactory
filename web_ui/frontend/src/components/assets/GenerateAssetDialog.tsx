@@ -224,6 +224,7 @@ export default function GenerateAssetDialog({
       if (opts.seed !== undefined) request.seed = opts.seed;
       if (opts.gemini_model) request.gemini_model = opts.gemini_model;
       if (opts.gemini_thinking) request.gemini_thinking = opts.gemini_thinking;
+      if (opts.flow_model) request.flow_model = opts.flow_model;
     } else if (workflow && workflow !== 'default') {
       request.workflow = workflow;
     }
@@ -527,6 +528,7 @@ export default function GenerateAssetDialog({
                 onSeedChange={imgOpts.changeSeed}
                 onSelectGeminiModel={imgOpts.selectGeminiModel}
                 onSelectGeminiThinking={imgOpts.selectGeminiThinking}
+                onSelectFlowModel={imgOpts.selectFlowModel}
               />
             )}
 

@@ -35,6 +35,13 @@ Flow automation contract (https://flow.google.com/):
    in a non-Latin script (e.g. Urdu scene locations inside background-sheet
    prompts) can never match that label, so they are first rendered into
    English label keywords via one LLM call (see _label_hints_for_prompt).
+6. With FLOW_PROJECT_CONCURRENCY > 1, sibling workers watch the same grid, so
+   "new tile" alone does not mean "my tile": claimed tiles
+   (output/flow_tile_claims.json) are skipped, a busy tile matching our
+   prompt extends the wait (queued Nano Banana 3 generations often outlast
+   FLOWWEB_TIMEOUT), and on timeout a tile is only saved when it is the sole
+   unclaimed candidate — otherwise the run fails and retries instead of
+   downloading whichever sibling image happened to finish first.
 """
 import sys
 import os
@@ -51,7 +58,7 @@ from core.logger_config import get_logger
 logger = get_logger(__name__)
 
 # Model names as shown in Flow's model picker (screenshot/i18n verified)
-FLOW_MODEL_CHOICES = ["Nano Banana Pro", "Nano Banana 2 Lite", "Nano Banana 2.1"]
+FLOW_MODEL_CHOICES = ["Nano Banana 2 Lite", "Nano Banana 2.1", "Nano Banana 3"]
 # Aspect ratios Flow supports in the settings aspect-ratio menu/dialog
 FLOW_ASPECT_RATIOS = [
     "16:9", "4:3", "1:1", "3:4", "9:16",
@@ -141,7 +148,9 @@ def _keyboard_activate_marked(page) -> bool:
 #   so a concurrent change could land in the other worker's generation).
 _HELD_LOCK_PATH: Optional[str] = None
 _HELD_SETTINGS_LOCK: Optional[str] = None
-_LOCK_STALE_SECONDS = 900  # steal after 15 min
+# Steal after 40 min: queue-aware runs (FLOWWEB_BUSY_WAIT_EXTEND) can hold a
+# slot well past 15 min, and a time-steal mid-run would let a third worker in.
+_LOCK_STALE_SECONDS = 2400
 _LOCK_POLL_SECONDS = 3
 
 
@@ -272,6 +281,25 @@ def _release_settings_lock(project_title: str) -> None:
     _release_lock_file(_HELD_SETTINGS_LOCK)
     _HELD_SETTINGS_LOCK = None
     logger.info(f"Released Flow settings lock for '{project_title}'")
+
+
+def _other_workers_active(workspace_key: str) -> bool:
+    """True when another live process holds one of this workspace's generation
+    slots — its tile may complete while we are waiting, so a new ready tile
+    cannot simply be assumed to be ours."""
+    slots = max(1, int(getattr(config, 'FLOW_PROJECT_CONCURRENCY', 2)))
+    for slot in range(slots):
+        lock_path = _slot_lock_path(workspace_key, slot)
+        if lock_path == _HELD_LOCK_PATH or not os.path.exists(lock_path):
+            continue
+        try:
+            with open(lock_path, encoding='utf-8') as f:
+                pid = int(f.read().split()[0])
+            if pid != os.getpid() and not _lock_holder_dead(pid):
+                return True
+        except Exception:
+            return True  # unreadable lock: assume a sibling is active
+    return False
 
 
 # ── Project registry (project_title -> project URL) ─────────────────────────
@@ -467,6 +495,78 @@ def _backfill_asset_registry() -> None:
             _registry_register_asset(ws, filename, src=None, label=label)
     logger.info(f"Flow asset registry backfill: {sum(len(v) for v in found.values())} "
                 f"generation(s) recovered from logs")
+
+
+# ── Tile claim registry (cross-process: which worker owns which tile) ────────
+# With FLOW_PROJECT_CONCURRENCY > 1 every worker's poll sees every new tile in
+# the shared project grid. output/flow_tile_claims.json records which process
+# claimed which tile src, so a worker never downloads a tile its sibling
+# already took (and never saves an image the true owner is still waiting for).
+# Claims are stolen when the holder dies or after _CLAIM_STALE_SECONDS.
+
+_CLAIM_STALE_SECONDS = 1800
+
+
+def _tile_claims_path() -> str:
+    return os.path.join(getattr(config, 'OUTPUT_DIR', 'output'), 'flow_tile_claims.json')
+
+
+def _try_claim_tile(src_prefix: str, output_path: Optional[str],
+                    workspace_key: str) -> bool:
+    """Atomically register src -> this process. Returns False when a live
+    process still holds the claim (that tile is theirs — keep waiting).
+    Best-effort: registry errors never block a generation."""
+    if not src_prefix:
+        return True
+    outcome = {'claimed': True}
+    try:
+        from core import json_atomic
+        path = _tile_claims_path()
+
+        def _claim(data):
+            if not isinstance(data, dict):
+                data = {}
+            now = time.time()
+            # Prune dead weight (finished tombstones older than the window)
+            for k in [k for k, v in data.items()
+                      if not isinstance(v, dict) or now - v.get('ts', 0) > _CLAIM_STALE_SECONDS]:
+                del data[k]
+            old = data.get(src_prefix)
+            if (old and isinstance(old, dict) and old.get('pid') != os.getpid()
+                    and now - old.get('ts', 0) < _CLAIM_STALE_SECONDS
+                    and not _lock_holder_dead(int(old.get('pid') or 0))):
+                outcome['claimed'] = False
+                return json_atomic.NO_WRITE  # sibling's live claim
+            data[src_prefix] = {'pid': os.getpid(), 'ts': now,
+                                'out': output_path or '', 'ws': workspace_key}
+            return data
+
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        json_atomic.update_json(path, _claim, default={})
+        return outcome['claimed']
+    except Exception as e:
+        logger.debug(f"Tile claim failed ({src_prefix}): {e}")
+        return True
+
+
+def _tile_claimed_by_other(src_prefix: str) -> bool:
+    """True when another live process has claimed this tile recently."""
+    if not src_prefix:
+        return False
+    try:
+        import json
+        path = _tile_claims_path()
+        if not os.path.exists(path):
+            return False
+        with open(path, encoding='utf-8') as f:
+            entry = (json.load(f) or {}).get(src_prefix)
+        if not isinstance(entry, dict) or entry.get('pid') == os.getpid():
+            return False
+        if time.time() - entry.get('ts', 0) >= _CLAIM_STALE_SECONDS:
+            return False
+        return not _lock_holder_dead(int(entry.get('pid') or 0))
+    except Exception:
+        return False
 
 
 # ── Browser helpers ──────────────────────────────────────────────────────────
@@ -1117,20 +1217,32 @@ def _select_aspect_ratio(page, aspect_ratio: str) -> bool:
     return True
 
 
+def _find_model_trigger(controls: List[dict]) -> Optional[dict]:
+    """Find the settings popover's model dropdown trigger. The popover button
+    carries aria-label 'Select model family'; the prompt-bar settings chip
+    ('settings trigger') also embeds the current model name in its text and
+    must never be mistaken for the dropdown."""
+    for c in controls:
+        if 'select model family' in (c.get('aria') or ''):
+            return c
+    for c in controls:
+        if 'settings trigger' in (c.get('aria') or '') or \
+                'settings-trigger-button' in (c.get('cls') or ''):
+            continue
+        if any(_normalize_text(name) in (c.get('text') or '') for name in FLOW_MODEL_CHOICES):
+            return c
+    return None
+
+
 def _select_model(page, model: str) -> bool:
     """Open the model dropdown and pick the requested model — only when the
-    current selection differs (chip already shows the model name)."""
-    desired = model or getattr(config, 'FLOW_IMAGE_MODEL', 'Nano Banana 2.1')
+    current selection differs (trigger already shows the model name)."""
+    desired = model or getattr(config, 'FLOW_IMAGE_MODEL', 'Nano Banana 3')
     desired_n = _normalize_text(desired)
 
     controls = page.evaluate(_POPOVER_CONTROLS_JS) or []
     # The dropdown trigger carries the current model name
-    trigger = None
-    for c in controls:
-        text = c['text']
-        if any(_normalize_text(name) in text for name in FLOW_MODEL_CHOICES):
-            trigger = c
-            break
+    trigger = _find_model_trigger(controls)
     if trigger is None:
         logger.warning("Flow model dropdown not found in popover")
         return False
@@ -1173,16 +1285,11 @@ def _select_model(page, model: str) -> bool:
 
     # Verify the trigger now shows the requested model
     controls = page.evaluate(_POPOVER_CONTROLS_JS) or []
-    trigger = None
-    for c in controls:
-        text = c['text']
-        if any(_normalize_text(name) in text for name in FLOW_MODEL_CHOICES):
-            trigger = c
-            break
+    trigger = _find_model_trigger(controls)
     if trigger and desired_n in trigger['text']:
         logger.info(f"Flow model set to '{desired}'")
         return True
-    logger.warning(f"Flow model switch did not verify (chip shows '{trigger['text'] if trigger else '?'}')")
+    logger.warning(f"Flow model switch did not verify (trigger shows '{trigger['text'] if trigger else '?'}')")
     return True  # proceed anyway; wrong model still generates an image
 
 
@@ -1757,46 +1864,69 @@ _SNAPSHOT_JS = r"""() => {
     .map(im => ({src: im.src, w: im.naturalWidth}));
 }"""
 
-# Locator for freshly rendered images (runs repeatedly until it finds one
-# whose src was NOT in the pre-submit snapshot and which is done generating:
-# no percentage text still counting inside its tile). Returns ALL matching
-# candidates plus their tile labels — with FLOW_PROJECT_CONCURRENCY > 1,
-# several prompts generate side by side and the tile label (derived from the
-# prompt) is what attributes each tile to its own worker.
+# Locator for freshly rendered images (runs repeatedly). Returns TWO lists:
+# - ready: new tiles whose src was NOT in the pre-submit snapshot and which
+#   are done generating (no percentage counter still running inside).
+# - busy: new tiles that are still generating (progress %, a 'Queued'/
+#   'Generating…' status text, or shimmer/skeleton classes) — including
+#   labelled placeholders that do not contain an <img> yet. Queued models
+#   (Nano Banana 3 under heavy load) can sit in this state past
+#   FLOWWEB_TIMEOUT; knowing our tile is still coming keeps the worker from
+#   giving up and grabbing a sibling worker's finished image instead.
+# With FLOW_PROJECT_CONCURRENCY > 1, several prompts generate side by side
+# and the tile label (derived from the prompt) is what attributes each tile
+# to its own worker.
 _NEW_IMAGE_JS = r"""(knownSrcs) => {
   const norm = (s) => (s || '').split('?')[0];
   const known = new Set((knownSrcs || []).map(x => norm(typeof x === 'string' ? x : x.src)));
   const pctRe = /^\d+\s*%$/;
-  const out = [];
-  const imgs = Array.from(document.querySelectorAll('img'));
-  for (const im of imgs.reverse()) {
+  const waitRe = /^(queued|pending|generating|creating|processing)\W*$/i;
+  const ready = [];
+  const busy = [];
+  const seen = new Set();
+  const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const busyText = (el) => Array.from(el.querySelectorAll('span, div')).some(e => {
+    const t = (e.textContent || '').trim();
+    if (pctRe.test(t)) return visible(e) && parseInt(t) < 100;
+    return waitRe.test(t) && visible(e);
+  });
+  const busyClass = (el) => /shimmer|skeleton|spinner|loading/.test(String(el.className || '').toLowerCase());
+  const imgs = Array.from(document.querySelectorAll('img')).reverse();
+  for (const im of imgs) {
     const src = im.src || '';
-    if (!src.startsWith('http') || known.has(norm(src))) continue;
+    const key = norm(src);
+    if (!src.startsWith('http') || known.has(key) || seen.has(key)) continue;
     if (im.naturalWidth < 200) continue;
     // Walk up to the tile: check for an active progress indicator and grab
     // the tile label (Flow derives it from the generation prompt).
     let tile = im;
-    let busy = false;
+    let isBusy = false;
     let label = '';
     for (let i = 0; i < 8 && tile; i++) {
-      const pct = Array.from(tile.querySelectorAll('span, div')).some(e => {
-        const t = (e.textContent || '').trim();
-        if (!pctRe.test(t)) return false;
-        const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && parseInt(t) < 100;
-      });
-      const cls = String(tile.className || '').toLowerCase();
       if (!label) {
         const aria = tile.getAttribute && tile.getAttribute('aria-label');
         if (aria && aria.length > 3) label = aria;
       }
-      if (pct || /shimmer|skeleton|spinner|loading/.test(cls)) { busy = true; break; }
+      if (busyText(tile) || busyClass(tile)) { isBusy = true; break; }
       tile = tile.parentElement;
     }
-    if (busy) continue;
-    out.push({src: src, w: im.naturalWidth, h: im.naturalHeight, label: label});
+    seen.add(key);
+    (isBusy ? busy : ready).push({src: src, w: im.naturalWidth, h: im.naturalHeight, label: label});
   }
-  return out;
+  // Placeholders before the <img> exists (a queued generation can render no
+  // image at all): large labelled containers showing progress/waiting state
+  // and no finished image inside.
+  const phSeen = new Set();
+  for (const el of document.querySelectorAll('[aria-label]')) {
+    const label = (el.getAttribute('aria-label') || '').trim();
+    if (!label || label.length <= 3 || phSeen.has(label)) continue;
+    if (!visible(el) || el.getBoundingClientRect().width < 120) continue;
+    if (busyClass(el) || busyText(el)) {
+      const bigImg = Array.from(el.querySelectorAll('img')).some(im => im.naturalWidth >= 200);
+      if (!bigImg) { phSeen.add(label); busy.push({src: '', w: 0, h: 0, label: label}); }
+    }
+  }
+  return {ready: ready, busy: busy};
 }"""
 
 
@@ -1897,53 +2027,123 @@ def _pick_own_candidate(candidates: List[dict], prompt: str,
 
 
 def _wait_for_new_image(page, known_srcs: List[dict], prompt: str, timeout_s: int,
-                        hints: Optional[str] = None) -> Optional[dict]:
-    """Poll until OUR image (tile label matching our prompt or its English
-    label hints) has rendered. Falls back to the newest candidate near the
-    end of the timeout."""
-    logger.info(f"Waiting up to {timeout_s}s for Flow to generate the image...")
+                        hints: Optional[str] = None,
+                        workspace_key: str = DEFAULT_WORKSPACE_KEY,
+                        output_path: Optional[str] = None) -> Optional[dict]:
+    """Poll until OUR image has rendered — never download a sibling's.
+
+    Per poll (page.evaluate -> {ready: [...], busy: [...]}):
+    1. Ready tiles already claimed by a live sibling are skipped.
+    2. Ours = label word-matches our prompt (or its English hints) at >= 0.5,
+       stable across two consecutive polls — then atomically claimed. Losing
+       the claim race means the tile was a sibling's; keep waiting.
+    3. No prompt match but we are the workspace's only active worker: the
+       single new ready tile must be ours, generic label or not.
+
+    A busy tile (progress %, 'Queued', shimmer) whose label matches our
+    prompt keeps the wait alive past FLOWWEB_TIMEOUT — rolling up to
+    FLOWWEB_BUSY_WAIT_EXTEND extra seconds — because heavily queued models
+    (Nano Banana 3) routinely exceed the nominal timeout, and an early give-up
+    used to end in the timeout fallback downloading whichever sibling tile
+    happened to finish first.
+
+    Timeout: a tile is saved only when it is the single unclaimed ready tile
+    (or no sibling worker is active at all); with several unclaimed candidates
+    we return None so the caller retries, rather than risk saving the wrong
+    image."""
+    extend = max(0, int(getattr(config, 'FLOWWEB_BUSY_WAIT_EXTEND', 240)))
+    logger.info(f"Waiting up to {timeout_s}s (+{extend}s while our tile is still "
+                f"generating) for Flow to render the image...")
     deadline = time.time() + timeout_s
+    max_deadline = deadline + extend
     stable_src = None
     stable_count = 0
-    while time.time() < deadline:
-        if page.is_closed():
-            return None
+    extended = False
+
+    def _poll():
         try:
-            candidates = page.evaluate(_NEW_IMAGE_JS, known_srcs)
-            chosen = _pick_own_candidate(candidates, prompt, hints)
-            if chosen:
-                if chosen['src'] == stable_src:
-                    stable_count += 1
-                else:
-                    stable_src = chosen['src']
-                    stable_count = 1
-                if stable_count >= 2:  # same candidate across two consecutive polls
-                    score = _score_candidate(chosen, prompt)
-                    match_info = f"prompt-match {score:.2f}"
-                    if hints:
-                        match_info += f", hint-match {_score_candidate(chosen, hints):.2f}"
-                    logger.info(f"New Flow image detected ({chosen['w']}x{chosen['h']}, "
-                                f"{match_info}, label={chosen.get('label')!r})")
-                    return chosen
-            else:
-                stable_src = None
-                stable_count = 0
-                if candidates:
-                    logger.debug(f"{len(candidates)} new tile(s) visible but none matches our prompt yet")
+            res = page.evaluate(_NEW_IMAGE_JS, known_srcs) or {}
         except Exception as e:
             logger.debug(f"New-image poll error (will retry): {e}")
+            return [], []
+        ready = [c for c in (res.get('ready') or [])
+                 if not _tile_claimed_by_other((c.get('src') or '').split('?')[0])]
+        return ready, (res.get('busy') or [])
+
+    def _match_score(c: dict) -> float:
+        s = _score_candidate(c, prompt)
+        if hints:
+            s = max(s, _score_candidate(c, hints))
+        return s
+
+    while True:
+        if page.is_closed():
+            return None
+        ready, busy = _poll()
+        chosen = _pick_own_candidate(ready, prompt, hints)
+        reason = 'prompt-match'
+        if not chosen and len(ready) == 1 and not _other_workers_active(workspace_key):
+            chosen = ready[0]  # sole generation in this workspace: it must be ours
+            reason = 'sole-candidate'
+        if chosen:
+            if chosen.get('src') == stable_src:
+                stable_count += 1
+            else:
+                stable_src = chosen.get('src')
+                stable_count = 1
+            if stable_count >= 2:  # same candidate across two consecutive polls
+                if reason == 'prompt-match':
+                    match_info = f"prompt-match {_score_candidate(chosen, prompt):.2f}"
+                    if hints:
+                        match_info += f", hint-match {_score_candidate(chosen, hints):.2f}"
+                else:
+                    match_info = "sole candidate in workspace"
+                logger.info(f"New Flow image detected ({chosen.get('w')}x{chosen.get('h')}, "
+                            f"{match_info}, label={chosen.get('label')!r})")
+                if _try_claim_tile((chosen.get('src') or '').split('?')[0],
+                                   output_path, workspace_key):
+                    return chosen
+                # A sibling claimed this tile first — it was theirs; keep waiting
+                logger.debug(f"Tile {chosen.get('src')!r} already claimed by a sibling; "
+                             f"it is not ours")
+                stable_src, stable_count = None, 0
+        else:
+            stable_src, stable_count = None, 0
+            if ready:
+                logger.debug(f"{len(ready)} new ready tile(s) but none matches our prompt yet")
+        if busy:
+            best_busy = max(busy, key=_match_score)
+            if _match_score(best_busy) >= 0.5:
+                if time.time() < max_deadline:
+                    deadline = min(max_deadline, time.time() + 60)
+                    if not extended:
+                        extended = True
+                        logger.info(f"Our tile is still generating "
+                                    f"(label={best_busy.get('label')!r}); extending the wait "
+                                    f"(queued generations often outlast FLOWWEB_TIMEOUT)")
+            else:
+                logger.debug(f"{len(busy)} busy tile(s) but none matches our prompt")
+        if time.time() >= deadline:
+            break
         time.sleep(3)
-    # Timeout fallback: accept the newest candidate rather than nothing
-    try:
-        candidates = page.evaluate(_NEW_IMAGE_JS, known_srcs) or []
-        if candidates:
-            chosen = candidates[0]
+
+    # Timeout fallback. The old behaviour grabbed the NEWEST tile regardless
+    # of ownership — that is how parallel workers downloaded each other's
+    # images when a queued generation outlasted the timeout. Now the newest
+    # candidate is only saved when it is unambiguous; otherwise this run
+    # fails (upstream retries) and leaves the sibling's image alone.
+    ready, _ = _poll()
+    if ready:
+        chosen = _pick_own_candidate(ready, prompt, hints) or (
+            ready[0] if (len(ready) == 1 or not _other_workers_active(workspace_key))
+            else None)
+        if chosen and _try_claim_tile((chosen.get('src') or '').split('?')[0],
+                                      output_path, workspace_key):
             logger.warning(f"Timed out waiting for a prompt-matching tile; "
                            f"falling back to newest candidate (label={chosen.get('label')!r})")
             return chosen
-    except Exception:
-        pass
-    logger.warning(f"Flow image generation timed out after {timeout_s}s")
+    logger.warning(f"Flow image generation timed out after {timeout_s}s without an "
+                   f"attributable tile; not saving another worker's image")
     return None
 
 
@@ -2195,7 +2395,9 @@ def run(prompt: str, output_path: str, aspect_ratio: str = None, project_title: 
                 # parallel with this workspace's other workers now.
                 _release_settings_lock(workspace_key)
 
-            image_info = _wait_for_new_image(page, known, prompt, timeout, hints)
+            image_info = _wait_for_new_image(page, known, prompt, timeout, hints,
+                                             workspace_key=workspace_key,
+                                             output_path=output_path)
             if not image_info:
                 diag = output_path.replace('.png', '_diagnostic.png')
                 try:

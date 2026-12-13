@@ -1362,7 +1362,7 @@ TTS_METHOD = os.getenv("TTS_METHOD", "local")  # Options: "comfyui", "local", "e
 
 # ComfyUI TTS workflows
 # Each workflow defines its own node IDs and path
-TTS_WORKFLOW = "default"
+TTS_WORKFLOW = os.getenv("TTS_WORKFLOW", "default")
 TTS_WORKFLOWS = {
     "default": {
         "workflow_path": resolve_path("workflow/voice/tts_workflow.json"),
@@ -1371,6 +1371,112 @@ TTS_WORKFLOWS = {
         "description": "Default ComfyUI TTS workflow"
     }
 }
+
+# ==========================================
+# DYNAMIC TTS WORKFLOW DISCOVERY
+# ==========================================
+# Auto-discover TTS workflows in workflow/voice. Node discovery: title tags
+# first ([tts_text]/[text]/[prompt]/[input] and [audio_out]/[save_audio]/
+# [out_audio]), then heuristics (a node with a string "text"-like input for
+# injection; SaveAudio*/PreviewAudio* for the output). A static TTS_WORKFLOWS
+# entry with the same name always wins, so users can override discovery.
+_tts_workflow_dir = resolve_path("workflow/voice")
+if os.path.exists(_tts_workflow_dir):
+    for _wf_file in os.listdir(_tts_workflow_dir):
+        if not _wf_file.endswith(".json") or "example" in _wf_file.lower():
+            continue
+        _wf_key = os.path.splitext(_wf_file)[0]
+        if _wf_key in TTS_WORKFLOWS:
+            continue
+        _wf_path = os.path.join(_tts_workflow_dir, _wf_file)
+        try:
+            with open(_wf_path, "r", encoding="utf-8") as _f:
+                _wf_raw = json.load(_f)
+
+            # Normalize workflow format (API JSON vs Workflow JSON)
+            _wf_nodes = {}
+            if "nodes" in _wf_raw and isinstance(_wf_raw["nodes"], list):
+                # Workflow JSON format
+                for _n in _wf_raw["nodes"]:
+                    _n_id = str(_n.get("id", ""))
+                    if _n_id:
+                        _wf_nodes[_n_id] = {
+                            "class_type": _n.get("type", ""),
+                            "_meta": {"title": _n.get("title", "")},
+                            "inputs": _n.get("inputs_values", _n.get("inputs", {})) or {}
+                        }
+            elif isinstance(_wf_raw, dict):
+                # API JSON format
+                _wf_nodes = _wf_raw
+
+            _text_node_id = None
+            _save_node_id = None
+            _seed_node_id = None
+
+            # 1. First pass: strict title-tag matching
+            for _n_id, _n_data in _wf_nodes.items():
+                if not isinstance(_n_data, dict):
+                    continue
+                _title = (_n_data.get("_meta", {}).get("title", "") or "").lower()
+
+                if any(tag in _title for tag in ("[tts_text]", "[text]", "[prompt]", "[input]")):
+                    _text_node_id = _n_id
+                if any(tag in _title for tag in ("[audio_out]", "[out_audio]", "[save_audio]")):
+                    _save_node_id = _n_id
+                if "[seed]" in _title:
+                    _seed_node_id = _n_id
+
+            # 2. Heuristic fallbacks for missing IDs
+            if not _text_node_id:
+                for _n_id, _n_data in _wf_nodes.items():
+                    if not isinstance(_n_data, dict):
+                        continue
+                    _inputs = _n_data.get("inputs", {}) or {}
+                    if any(isinstance(_inputs.get(_k), str)
+                           for _k in ("text", "tts_text", "input_text", "text_input", "string")):
+                        _text_node_id = _n_id
+                        break
+
+            if not _save_node_id:
+                for _n_id, _n_data in _wf_nodes.items():
+                    if isinstance(_n_data, dict) and \
+                            str(_n_data.get("class_type", "")).startswith(("SaveAudio", "PreviewAudio")):
+                        _save_node_id = _n_id
+                        break
+
+            if not _seed_node_id:
+                # A node with a numeric seed/noise_seed input (often the same
+                # node as the text input, e.g. Drama3Generate)
+                for _n_id, _n_data in _wf_nodes.items():
+                    if not isinstance(_n_data, dict):
+                        continue
+                    _inputs = _n_data.get("inputs", {}) or {}
+                    if isinstance(_inputs.get("seed"), (int, float)) or isinstance(_inputs.get("noise_seed"), (int, float)):
+                        _seed_node_id = _n_id
+                        break
+
+            # Only register workflows where we can inject the narration text
+            if _text_node_id:
+                TTS_WORKFLOWS[_wf_key] = {
+                    "workflow_path": _wf_path,
+                    "text_node_id": _text_node_id,
+                    "save_node_id": _save_node_id,
+                    "seed_node_id": _seed_node_id,
+                    "description": f"Auto-detected TTS workflow: {_wf_key}"
+                }
+
+        except Exception:
+            # Silently skip unparseable files
+            pass
+
+# The static "default" entry points at workflow/voice/tts_workflow.json, which
+# need not exist. When it is missing, alias "default" to the first discovered
+# workflow so TTS_WORKFLOW = "default" stays usable.
+if not os.path.exists(TTS_WORKFLOWS.get("default", {}).get("workflow_path", "")):
+    for _wf_key, _wf_cfg in TTS_WORKFLOWS.items():
+        if _wf_key != "default" and os.path.exists(_wf_cfg.get("workflow_path", "")):
+            TTS_WORKFLOWS["default"] = _wf_cfg
+            break
 
 # ==========================================
 # SOUNDFX CONFIGURATION
@@ -1406,15 +1512,17 @@ if os.path.exists(_soundfx_workflow_dir):
                             if _n_id:
                                 _wf_nodes[_n_id] = {
                                     "class_type": _n.get("type", ""),
-                                    "_meta": {"title": _n.get("title", "")}
+                                    "_meta": {"title": _n.get("title", "")},
+                                    "inputs": _n.get("inputs_values", _n.get("inputs", {})) or {}
                                 }
                     elif isinstance(_wf_raw, dict):
                         # API JSON format
                         _wf_nodes = _wf_raw
-                    
+
                     _load_video_node_id = None
                     _sampler_node_id = None
                     _combine_node_id = None
+                    _seed_node_id = None
                     
                     # Candidates
                     _load_video_candidates = []
@@ -1436,7 +1544,9 @@ if os.path.exists(_soundfx_workflow_dir):
                             _sampler_node_id = _n_id
                         elif any(tag in _title for tag in ["[video_out]", "[out_video]", "[combine]", "[video_combine]", "[save_video]"]):
                             _combine_node_id = _n_id
-                            
+                        if "[seed]" in _title:
+                            _seed_node_id = _n_id
+
                         # Candidate gathering for heuristics
                         if _class_type in ["VHS_LoadVideo", "WooshLoadVideo"]:
                             _load_video_candidates.append(_n_id)
@@ -1444,17 +1554,30 @@ if os.path.exists(_soundfx_workflow_dir):
                             _sampler_candidates.append(_n_id)
                         if _class_type in ["VHS_VideoCombine"]:
                             _combine_candidates.append(_n_id)
-                    
+
                     # 2. Heuristics fallbacks for missing IDs
                     if not _load_video_node_id and _load_video_candidates:
                         # Prefer VHS_LoadVideo if multiple candidates exist during heuristics
                         _vhs_loads = [cid for cid in _load_video_candidates if _wf_nodes.get(cid, {}).get("class_type") == "VHS_LoadVideo"]
                         _load_video_node_id = _vhs_loads[0] if _vhs_loads else _load_video_candidates[0]
-                        
+
                     if not _sampler_node_id and _sampler_candidates:
                         _sampler_node_id = _sampler_candidates[0]
                     if not _combine_node_id and _combine_candidates:
                         _combine_node_id = _combine_candidates[0]
+                    if not _seed_node_id:
+                        # Prefer the sampler's seed input, else any node with one
+                        for _cid in _sampler_candidates:
+                            _inputs = _wf_nodes.get(_cid, {}).get("inputs", {}) or {}
+                            if "seed" in _inputs or "noise_seed" in _inputs:
+                                _seed_node_id = _cid
+                                break
+                        if not _seed_node_id:
+                            for _cid, _cdata in _wf_nodes.items():
+                                _inputs = _cdata.get("inputs", {}) or {} if isinstance(_cdata, dict) else {}
+                                if "seed" in _inputs or "noise_seed" in _inputs:
+                                    _seed_node_id = _cid
+                                    break
 
                     # Always add the workflow if it was parseable
                     SOUNDFX_WORKFLOWS[_wf_key] = {
@@ -1462,6 +1585,7 @@ if os.path.exists(_soundfx_workflow_dir):
                         "load_video_node_id": _load_video_node_id,
                         "sampler_node_id": _sampler_node_id,
                         "combine_node_id": _combine_node_id,
+                        "seed_node_id": _seed_node_id,
                         "description": f"Auto-detected soundfx workflow: {_wf_key}"
                     }
                         
@@ -1481,11 +1605,8 @@ if "default" not in SOUNDFX_WORKFLOWS:
 # MUSIC CONFIGURATION
 # ==========================================
 # Music generation mode: "comfyui" (ACE-Step / local workflows) or "geminiweb"
-# (browser automation on gemini.google.com, prompt sent as "Create a music: ...")
+# (browser automation on gemini.google.com, prompt sent as "N seconds of ...")
 MUSIC_GENERATION_MODE = os.getenv("MUSIC_GENERATION_MODE", "comfyui")
-
-# Prompt prefix sent to Gemini Web when generating music
-MUSIC_GEMINIWEB_PROMPT_PREFIX = os.getenv("MUSIC_GEMINIWEB_PROMPT_PREFIX", "Create a music:")
 
 # Maximum music length (seconds) injected into a [duration] node when present
 MUSIC_MAX_DURATION_SECONDS = _env_int("MUSIC_MAX_DURATION_SECONDS", 240)
@@ -1534,9 +1655,11 @@ if os.path.exists(_music_workflow_dir):
                     _lyrics_node_id = None
                     _duration_node_id = None
                     _output_node_id = None
+                    _seed_node_id = None
 
                     _prompt_candidates = []
                     _output_candidates = []
+                    _seed_candidates = []
 
                     # 1. First pass: strict tag matching and gathering candidates
                     for _n_id, _n_data in _wf_nodes.items():
@@ -1556,6 +1679,8 @@ if os.path.exists(_music_workflow_dir):
                             _duration_node_id = _n_id
                         if any(tag in _title for tag in ["[audio_out]", "[out_audio]", "[save_audio]", "[music_out]"]):
                             _output_node_id = _n_id
+                        if "[seed]" in _title:
+                            _seed_node_id = _n_id
 
                         # Candidate gathering for heuristics
                         if _class_type in ["ACEStepSampler", "TextEncodeAceStepAudio", "CLIPTextEncode", "Textbox"]:
@@ -1564,6 +1689,8 @@ if os.path.exists(_music_workflow_dir):
                             _output_candidates.append(_n_id)
                         if _class_type == "VHS_VideoCombine":
                             _output_candidates.append(_n_id)
+                        if _class_type in ("KSampler", "KSamplerAdvanced", "RandomNoise", "ACEStepSampler"):
+                            _seed_candidates.append(_n_id)
 
                     # 2. Heuristics fallbacks for missing IDs
                     if not _prompt_node_id:
@@ -1587,6 +1714,21 @@ if os.path.exists(_music_workflow_dir):
                                  if _wf_nodes.get(cid, {}).get("class_type", "").startswith("SaveAudio")]
                         _output_node_id = _save[0] if _save else _output_candidates[0]
 
+                    if not _seed_node_id:
+                        # Prefer a candidate with a real seed/noise_seed input,
+                        # else any node that has one
+                        for _cid in _seed_candidates:
+                            _inputs = _wf_nodes.get(_cid, {}).get("inputs", {}) or {}
+                            if "seed" in _inputs or "noise_seed" in _inputs:
+                                _seed_node_id = _cid
+                                break
+                        if not _seed_node_id:
+                            for _cid, _cdata in _wf_nodes.items():
+                                _inputs = _cdata.get("inputs", {}) or {} if isinstance(_cdata, dict) else {}
+                                if "seed" in _inputs or "noise_seed" in _inputs:
+                                    _seed_node_id = _cid
+                                    break
+
                     # Only register workflows where we can inject a prompt and read output
                     if _prompt_node_id and _output_node_id:
                         MUSIC_WORKFLOWS[_wf_key] = {
@@ -1595,6 +1737,7 @@ if os.path.exists(_music_workflow_dir):
                             "lyrics_node_id": _lyrics_node_id,
                             "duration_node_id": _duration_node_id,
                             "output_node_id": _output_node_id,
+                            "seed_node_id": _seed_node_id,
                             "description": f"Auto-detected music workflow: {_wf_key}"
                         }
 
@@ -1753,10 +1896,17 @@ FLOWWEB_URL = os.getenv("FLOWWEB_URL", "https://flow.google.com/")
 # Timeout for waiting for a Flow image generation (seconds)
 FLOWWEB_TIMEOUT = int(os.getenv("FLOWWEB_TIMEOUT", "300"))
 
+# While OUR tile is still generating (progress %, 'Queued'), the wait extends
+# up to this many seconds beyond FLOWWEB_TIMEOUT instead of giving up. Busy
+# models (Nano Banana 3) queue for a long time; an early timeout used to make
+# the newest-tile fallback download a sibling worker's finished image.
+FLOWWEB_BUSY_WAIT_EXTEND = int(os.getenv("FLOWWEB_BUSY_WAIT_EXTEND", "240"))
+
 # Default Flow image model. Matches the Flow model picker exactly:
-# "Nano Banana Pro", "Nano Banana 2 Lite", "Nano Banana 2.1".
+# "Nano Banana 2 Lite", "Nano Banana 2.1", "Nano Banana 3".
 # The automation only changes the model when the picker shows a different one.
-FLOW_IMAGE_MODEL = os.getenv("FLOW_IMAGE_MODEL", "Nano Banana 2.1")
+# Per-generation overrides come from the generate dialog's Flow Model select.
+FLOW_IMAGE_MODEL = os.getenv("FLOW_IMAGE_MODEL", "Nano Banana 3")
 
 # Outputs per prompt: "x1" (default), "x2", "x3", "x4".
 FLOW_IMAGE_OUTPUTS = os.getenv("FLOW_IMAGE_OUTPUTS", "x1")

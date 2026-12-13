@@ -18,6 +18,10 @@ You MUST assign a `scene_duration` (in seconds) to each scene.
 2. Sum of all scene_duration must equal {VIDEO_LENGTH}
 3. Minimum scene duration: 15 seconds
 
+### Scene Boundary Continuity
+
+When consecutive scenes share the same location (or continue the same fight, chase or conversation), they are physically continuous: scene N+1's `action` MUST open from scene N's ending state — same character positions, poses and ongoing motion ("Still clinging high on the guardian's arm, Rin steadies..."), never a reset to a neutral stance. A change of location is the only clean cut; if time genuinely skips, say so explicitly in the action's first sentence ("Minutes later...").
+
 ### Spoken-word Budget (speech has to fit the screen time)
 
 Speech runs at ~2.5 words per second and needs room to act. Across the whole film the scenes must carry about **{DIALOGUE_WORD_COUNT} words of dialogue** and about **{NARRATION_WORD_COUNT} words of narration**.
@@ -61,10 +65,16 @@ Respond with a single valid JSON object only — no commentary before or after i
   "characters": [
     {
       "name": "Character Name",
-      "image_prompt": "Detailed cinematic prompt defining both face and full body appearance on white background",
+      "image_prompt": "Detailed cinematic prompt defining both face and full body appearance on white background. Face, hair, body and clothing ONLY — never weapons, tools or carried objects; anything the character carries or uses belongs in \"props\" so it gets its own reference sheet.",
       "voice_type": "Speaking voice, described so a stranger could imitate it: apparent age, gender, pitch, timbre, pace and accent (e.g. \"Tired man in his late thirties, low husky voice, slow breathless delivery, rural Punjabi accent speaking Urdu\"). Every character who has a line needs one — it is copied word for word into the video prompt of every shot they speak in.",
       "personality": "Key personality traits, what they desire, and how they speak (vocabulary, rhythm, verbal habits)",
       "attire": "Description of clothing"
+    }
+  ],
+  "props": [
+    {
+      "name": "Recurring Prop Name",
+      "image_prompt": "Detailed product-style prompt for the object alone: form, materials, colors, scale, distinctive features, and the visual states it appears in (e.g. unlit vs ignited, intact vs damaged)"
     }
   ],
   "scenes": [
@@ -81,12 +91,20 @@ Respond with a single valid JSON object only — no commentary before or after i
         {"speaker": "Character Name", "line": "The next line in playing order.", "delivery": "a nervous laugh underneath"}
       ],
       "music_prompt": "Instrumental background music direction for this scene: genre/mood, tempo, key instruments, dynamics (e.g., 'slow melancholic piano with ambient pads, 70 BPM, builds to warm strings'). No lyrics, no vocals, 1-2 sentences.",
-      "set_prompt": "Detailed background image prompt for this scene's environment (location stays a short name): a WIDE ESTABLISHING VIEW of the empty space — geography, architecture and key objects with their materials, weather and time of day, lighting, atmosphere. Not a close-up, not a single-object shot, no camera/cinematography language; 2-3 sentences, no people.",
+      "set_prompt": "Detailed background image prompt for this scene's environment (location stays a short name): a WIDE ESTABLISHING VIEW of the empty space — geography, architecture and key objects with their materials, weather and time of day, lighting, atmosphere. Not a close-up, not a single-object shot, no camera/cinematography language; 2-3 sentences, no people. Describe the space AS THE SCENE BEGINS: a set-dominant creature, machine or antagonist from \"props\" stands ACTIVE in the state its scene-start action implies (upright, fighting, glowing) — never its destroyed or abandoned end-state unless this scene IS the aftermath; destruction plays out in the shots, not in the plate. Keep damage words (shattered, broken, fractured) on the terrain, never on a still-standing antagonist.",
       "scene_duration": 45
     }
   ]
 }
 ```
+
+## Props Rules (recurring objects that need reference sheets)
+
+- `props` lists the recurring tangible objects that must look identical across scenes: weapons, vehicles, tools, packages — and non-speaking recurring entities such as creatures, machines, robots or giant guardian antagonists. Non-speakers go here, NOT in `characters`: `characters` is the speaking cast (every character needs a voice).
+- Name each prop memorably and reuse the exact same name everywhere — in scenes, actions and shots ("Ember", never "the sword" in one scene and "the blade" in another).
+- Every prop needs an `image_prompt` detailed enough to draw the object alone on a plain background; a bare name is not enough ("Ember" alone would be drawn as fire).
+- 0-8 entries. One-off objects used in a single scene do NOT belong here, and neither does anything a character wears on their body — describe those in the scene or the character instead.
+- Write `[]` when nothing qualifies.
 
 ## Dialogue Rules (the screenplay's lines MUST survive this pass)
 

@@ -112,7 +112,7 @@ def generate_image_gemini(prompt: str, output_path: str, aspect_ratio: str = Non
         return None
 
 
-def generate_image(prompt: str, output_path: str, aspect_ratio: str = None, resolution: str = None, mode: str = None, seed: int = None, workflow_name: str = None, step_progress_callback=None, project_title: str = None, reference_images=None, prompt_id_callback=None, existing_prompt_id=None, gemini_mode: str = None) -> str:
+def generate_image(prompt: str, output_path: str, aspect_ratio: str = None, resolution: str = None, mode: str = None, seed: int = None, workflow_name: str = None, step_progress_callback=None, project_title: str = None, reference_images=None, prompt_id_callback=None, existing_prompt_id=None, gemini_mode: str = None, flow_model: str = None) -> str:
     """
     Generate a single image using the configured mode (Gemini or ComfyUI).
 
@@ -129,6 +129,8 @@ def generate_image(prompt: str, output_path: str, aspect_ratio: str = None, reso
         reference_image_path: Optional path to reference image for IP-Adapter (ComfyUI only)
         prompt_id_callback: Optional callback to save the prompt_id once received
         existing_prompt_id: Optional prior prompt_id to resume listening to
+        flow_model: Optional Flow model override (generate-dialog picker; None
+            uses config.FLOW_IMAGE_MODEL)
 
     Returns:
         Path to the generated image file, or None if failed
@@ -150,7 +152,7 @@ def generate_image(prompt: str, output_path: str, aspect_ratio: str = None, reso
         return generate_image_geminiweb(prompt, output_path, aspect_ratio=aspect_ratio, project_title=project_title, reference_image_path=reference_images, gemini_mode=gemini_mode)
     elif mode == "flow":
         from core.flowweb_image_generator import generate_image_flowweb
-        return generate_image_flowweb(prompt, output_path, aspect_ratio=aspect_ratio, project_title=project_title, reference_image_path=reference_images)
+        return generate_image_flowweb(prompt, output_path, aspect_ratio=aspect_ratio, project_title=project_title, reference_image_path=reference_images, model=flow_model)
     else:
         return generate_image_gemini(prompt, output_path, aspect_ratio, resolution, seed)
 

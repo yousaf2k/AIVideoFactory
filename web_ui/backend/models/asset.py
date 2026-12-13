@@ -180,6 +180,7 @@ class GenerateAssetRequest(BaseModel):
     reference_refs: Optional[List[str]] = None  # image: extra reference image refs
     gemini_model: Optional[str] = None  # geminiweb: exact model picker value (e.g. "3.8 Flash")
     gemini_thinking: Optional[str] = None  # geminiweb: thinking level (Low | Medium | High)
+    flow_model: Optional[str] = None  # flow: exact model picker value (e.g. "Nano Banana 3")
 
 
 class GenerationStatus(BaseModel):

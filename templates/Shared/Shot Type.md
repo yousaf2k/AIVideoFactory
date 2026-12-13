@@ -1,0 +1,1 @@
+{shot_type:wide|medium|close-up|aerial}

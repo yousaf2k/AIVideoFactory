@@ -101,7 +101,8 @@ export default function SceneBackgroundManager({
         seed: config.seed === "" ? undefined : config.seed,
         workflow: config.workflow === "default" ? undefined : config.workflow,
         image_model: config.mode,
-        background_style: config.backgroundStyle,
+        template: config.template,
+        template_values: config.templateValues,
       };
 
       const response = await fetch(
@@ -318,9 +319,8 @@ export default function SceneBackgroundManager({
         defaultPromptOverride={scene.set_prompt || undefined}
         onSubmit={handleGenerateSubmit}
         title="Generate Scene Background"
-        withReferenceStyle
-        styleStorageKey={`background_style_${projectId}`}
-        styleLabel="Background Style"
+        sheetTemplateKind="background"
+        templateContext={{ description: scene.set_prompt || '' }}
       />
 
       {showAssetPicker && (

@@ -365,12 +365,22 @@ async def update_shot(project_id: str, shot_id_or_index: str, request: UpdateSho
             shot = shots[shot_index - 1]
             for field in ['duration', 'image_prompt', 'motion_prompt', 'video_prompt', 'prompt_type', 'camera', 'narration', 'scene_id',
                          'then_image_prompt', 'now_image_prompt', 'meeting_video_prompt', 'departure_video_prompt',
-                         'soundfx_prompt', 'music_prompt']:
+                         'soundfx_prompt', 'music_prompt', 'character_variants',
+                         'image_seed', 'video_seed', 'soundfx_seed', 'music_seed']:
                 val = getattr(request, field, None)
                 if val is not None:
                     shot[field] = val
 
         project_service.project_manager.update_shots_safely(project_id, modify_shot)
+
+        # A variant override changes which sheet this shot should reference —
+        # re-run the r2v attachment sync so reference_asset_ids follow
+        # immediately (no-op for non-r2v projects).
+        if getattr(request, 'character_variants', None) is not None:
+            try:
+                project_service.project_manager.sync_shot_video_refs(project_id)
+            except Exception as sync_err:
+                logger.warning(f"Could not sync shot refs after variant override: {sync_err}")
 
         # Surface video_prompt problems to the editor without blocking the save
         warnings = []

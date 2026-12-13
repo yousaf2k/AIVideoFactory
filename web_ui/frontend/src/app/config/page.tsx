@@ -74,7 +74,7 @@ const EDITABLE_KEYS = [
   "video_workflow", "soundfx_workflow", "prompt_mode",
   "image_aspect_ratio", "image_resolution", "video_aspect_ratio",
   "video_resolution", "target_video_length", "default_shot_length",
-  "generate_narration", "tts_method", "tts_voice", "elevenlabs_model",
+  "generate_narration", "tts_method", "tts_workflow", "tts_voice", "elevenlabs_model",
   "elevenlabs_stability", "elevenlabs_similarity",
   "concurrent_gemini_limit",
   "concurrent_geminiweb_limit", "concurrent_default_limit",
@@ -141,6 +141,7 @@ const DEFAULTS: Record<string, string | number | boolean> = {
   default_shot_length: 5,
   generate_narration: false,
   tts_method: "local",
+  tts_workflow: "default",
   tts_voice: "en-US-AriaNeural",
   elevenlabs_model: "eleven_multilingual_v2",
   elevenlabs_stability: 0.5,
@@ -1239,6 +1240,18 @@ export default function ConfigPage() {
               onChange={(v) => set("tts_method", v)}
               options={TTS_METHODS}
             />
+            {String(cfg.tts_method || "local") === "comfyui" && (
+              <SelectInput
+                label="TTS Workflow"
+                value={String(cfg.tts_workflow || "default")}
+                onChange={(v) => set("tts_workflow", v)}
+                options={(config?.available_tts_workflows || []).map((wf: string) => ({
+                  value: wf,
+                  label: titleCase(wf),
+                }))}
+                hint="Auto-discovered from workflow/voice/ ([tts_text] / [audio_out] node tags)."
+              />
+            )}
             <TextInput
               label="TTS Voice"
               value={String(cfg.tts_voice || "en-US-AriaNeural")}

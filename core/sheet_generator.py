@@ -35,17 +35,53 @@ def _default_style_suffix(base_desc: str) -> str:
     return DEFAULT_PHOTOREAL_STYLE
 
 
+# Built-in sheet templates — also shipped as the default System Templates
+# files (templates/<kind>/<DEFAULT_*>.md, see core.sheet_templates), so the
+# built-in prompts stay editable from the Assets page.
+CHARACTER_SHEET_TEMPLATE = (
+    'create a professional character reference sheet for "{description}, neutral gray background, detailed skin texture" '
+    'divide the sheet into four different vertical columns, each representing a different angle for a total of eight shots, '
+    'TOP ROW: Full-body views from head to toe facing four different directions (front,side,three-qarter view, back). '
+    'All subjects in the top row must be fully visible including feet, with no cropping at the ankles, knees, or head. '
+    'BOTTOM ROW: Four close-up shots of the face (including front and profile views) corresponding to each of the full-body shots above. '
+    '{default_style}'
+    'do not add any text.'
+)
+
+PROP_SHEET_TEMPLATE = """Create a highly detailed, professional Object Reference Sheet of {description}.
+
+Display the object from multiple consistent viewpoints, arranged neatly on a clean, neutral gray background.
+
+Required views:
+
+Front view
+Back view
+Left side view
+Right side view
+Three-quarter perspective view
+Top view
+Bottom view
+Close-up detail views of important features
+Design and presentation:
+
+Maintain identical proportions, shape, colors, and details across every view.
+Show accurate geometry, dimensions, construction, and structural details.
+Include close-ups of materials, textures, surface finishes, buttons, joints, edges, and unique design elements.
+Add subtle measurement guides, dimension lines, and annotations where appropriate.
+Use consistent lighting and clear visibility.
+Keep every view aligned, evenly spaced, and clearly separated.
+Use realistic materials and precise details.
+Visual style: Professional industrial design reference sheet, technical concept art presentation, clean studio render, orthographic views, high-detail product visualization, crisp edges, accurate proportions, sharp focus, and presentation-board quality.
+
+Important: The object must remain visually identical across all views. Do not redesign, alter, add, or remove any features between perspectives. Prioritize accuracy, consistency, and clarity over artistic interpretation."""
+
+
 def character_sheet_prompt(base_desc: str) -> str:
     """8-view character reference sheet (4 full-body + 4 face close-ups)."""
-    return (
-        f'create a professional character reference sheet for "{base_desc}, white background, detailed skin texture" '
-        f'divide the sheet into four different vertical columns, each representing a different angle for a total of eight shots, '
-        f'TOP ROW: Full-body views from head to toe facing four different directions (front,side,three-qarter view, back). '
-        f'All subjects in the top row must be fully visible including feet, with no cropping at the ankles, knees, or head. '
-        f'BOTTOM ROW: Four close-up shots of the face (including front and profile views) corresponding to each of the full-body shots above. '
-        f'{_default_style_suffix(base_desc)}'
-        f'do not add any text.'
-    )
+    default_style = _default_style_suffix(base_desc)
+    return (CHARACTER_SHEET_TEMPLATE
+            .replace("{description}", base_desc)
+            .replace("{default_style}", default_style))
 
 
 def expression_sheet_prompt(base_desc: str) -> str:
@@ -133,16 +169,7 @@ def apply_background_style(prompt: str, background_style: str) -> str:
     return f"{style}{sep}{body}"
 
 
-def prop_sheet_prompt(prop: dict, style: str = "") -> str:
-    """Multi-view Object Reference Sheet prompt for a recurring object
-    (vehicle/weapon/etc.). The template fixes its own visual style, so the
-    story style suffix is intentionally not appended.
-
-    Sheets are generated in 16:9 (landscape) so every view fits the grid —
-    same as background sheets.
-    """
-    object_name = prop.get('image_prompt') or prop.get('description') or prop.get('name', 'object')
-    return f"""Create a highly detailed, professional Object Reference Sheet of {object_name}.
+PROP_SHEET_TEMPLATE = """Create a highly detailed, professional Object Reference Sheet of {description}.
 
 Display the object from multiple consistent viewpoints, arranged neatly on a clean, neutral gray background.
 
@@ -168,6 +195,18 @@ Use realistic materials and precise details.
 Visual style: Professional industrial design reference sheet, technical concept art presentation, clean studio render, orthographic views, high-detail product visualization, crisp edges, accurate proportions, sharp focus, and presentation-board quality.
 
 Important: The object must remain visually identical across all views. Do not redesign, alter, add, or remove any features between perspectives. Prioritize accuracy, consistency, and clarity over artistic interpretation."""
+
+
+def prop_sheet_prompt(prop: dict, style: str = "") -> str:
+    """Multi-view Object Reference Sheet prompt for a recurring object
+    (vehicle/weapon/etc.). The template fixes its own visual style, so the
+    story style suffix is intentionally not appended.
+
+    Sheets are generated in 16:9 (landscape) so every view fits the grid —
+    same as background sheets.
+    """
+    object_name = prop.get('image_prompt') or prop.get('description') or prop.get('name', 'object')
+    return PROP_SHEET_TEMPLATE.replace("{description}", object_name)
 
 
 def _next_version(directory: str, prefix: str) -> int:

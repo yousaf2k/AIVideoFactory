@@ -180,13 +180,14 @@ export default function PropReferenceUpload({
     try {
       await api.generatePropReferenceImage(projectId, propIndex, {
         prompt_override: options.promptOverride,
+        template: options.template,
+        template_values: options.templateValues,
         image_mode: options.mode,
         image_workflow: options.workflow,
         seed: options.seed ? Number(options.seed) : undefined,
         gemini_mode: options.gemini_mode,
         gemini_model: options.gemini_model,
         gemini_thinking: options.gemini_thinking,
-        background_style: options.backgroundStyle
       });
       setShowGenerationDialog(false);
       if (onUpdate) onUpdate();
@@ -350,7 +351,8 @@ export default function PropReferenceUpload({
           projectId={projectId}
           type="image"
           defaultPromptOverride={prop.image_prompt || ""}
-          withReferenceStyle
+          sheetTemplateKind="prop"
+          templateContext={{ name: prop.name || '', description: prop.image_prompt || '' }}
         />
       )}
 

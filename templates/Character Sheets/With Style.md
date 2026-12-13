@@ -1,0 +1,3 @@
+Create a professional character reference sheet for "{description}, neutral gray background, detailed skin texture". Divide the sheet into four different vertical columns, each representing a different angle for a total of eight shots. TOP ROW: Full-body views from head to toe facing four different directions (front, side, three-quarter view, back). All subjects in the top row must be fully visible including feet, with no cropping at the ankles, knees, or head. BOTTOM ROW: Four close-up shots of the face (including front and profile views) corresponding to each of the full-body shots above. Do not add any text.
+
+{@Shared/Styles}

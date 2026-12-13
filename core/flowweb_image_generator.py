@@ -47,7 +47,7 @@ def generate_image_flowweb(
         reference_image_path: Optional path (or list of paths) uploaded as
             Flow ingredients before generating
         model: Optional Flow image model override; defaults to
-            config.FLOW_IMAGE_MODEL ("Nano Banana 2.1")
+            config.FLOW_IMAGE_MODEL ("Nano Banana 3")
         outputs: Optional outputs-per-prompt override; defaults to
             config.FLOW_IMAGE_OUTPUTS ("x1"). Agent mode is always left off.
 
@@ -134,14 +134,19 @@ def generate_image_flowweb(
 
         logger.info(f"Launching FlowWeb subprocess (Worker {worker_id})")
         # Ingredient attaches (asset reuse scan or upload + modal wait) can
-        # add a couple of minutes per reference image on top of generation.
+        # add a couple of minutes per reference image on top of generation,
+        # and the wait inside the subprocess may extend past FLOWWEB_TIMEOUT
+        # by up to FLOWWEB_BUSY_WAIT_EXTEND while a queued generation (Nano
+        # Banana 3 under load) is still rendering — plus browser launch,
+        # settings and the download itself.
         n_refs = len(reference_image_path) if isinstance(reference_image_path, (list, tuple)) \
             else (1 if reference_image_path else 0)
+        budget = timeout + 480 + 150 * n_refs
         result = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
-            timeout=timeout + 180 + 150 * n_refs,
+            timeout=budget,
             cwd=os.path.dirname(os.path.dirname(__file__)),
         )
 
@@ -175,7 +180,7 @@ def generate_image_flowweb(
             return None
 
     except subprocess.TimeoutExpired:
-        logger.error(f"FlowWeb subprocess timed out after {timeout + 180 + 150 * n_refs}s")
+        logger.error(f"FlowWeb subprocess timed out after {budget}s")
         print("[FAIL] FlowWeb: Subprocess timed out")
         return None
     except Exception as e:

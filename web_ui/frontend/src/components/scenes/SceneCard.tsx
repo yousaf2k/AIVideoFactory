@@ -1,7 +1,7 @@
 /**
  * SceneCard component - Individual scene in the story editor
  */
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { GripVertical, Trash2, Edit3, Check, Mic, Play, Pause, X, Loader2, ChevronDown, CheckCircle2, Music2, Upload, RotateCw, MessagesSquare } from "lucide-react";
 import { Scene } from "@/types";
 import { cn, getMediaUrl } from "@/lib/utils";
@@ -29,6 +29,8 @@ import {
 } from "@/components/ui/select";
 import { useGenerateSceneNarration, useSelectSceneNarration, useCancelSceneNarration, useDeleteSceneNarration, useGenerateSceneMusic, useUploadSceneMusic, useDeleteSceneMusic, useReplanShots } from "@/hooks/useShots";
 import { useProject } from "@/hooks/useProjects";
+import { useConfig } from "@/hooks/useDirectors";
+import { SeedInput } from "@/components/ui/seed-input";
 import { GenerationDialog } from "@/components/shots/GenerationDialog";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
@@ -66,6 +68,19 @@ export function SceneCard({
   const [ttsMethod, setTtsMethod] = useState("local");
   const [ttsWorkflow, setTtsWorkflow] = useState("default");
   const [voice, setVoice] = useState("en-US-AriaNeural");
+  // Sticky TTS seed — pre-filled from the scene when the dialog opens
+  const [ttsSeed, setTtsSeed] = useState<number | "">("");
+  const { data: globalConfig } = useConfig();
+  const ttsWorkflows = globalConfig?.available_tts_workflows?.length
+    ? globalConfig.available_tts_workflows
+    : ["default"];
+
+  useEffect(() => {
+    if (isGenDialogOpen) {
+      setTtsSeed(typeof scene.narration_seed === "number" ? scene.narration_seed : "");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGenDialogOpen]);
 
   const generateNarration = useGenerateSceneNarration(projectId!);
   const selectNarration = useSelectSceneNarration(projectId!);
@@ -94,7 +109,8 @@ export function SceneCard({
       config: {
         tts_method: ttsMethod,
         tts_workflow: ttsMethod === "comfyui" ? ttsWorkflow : undefined,
-        voice: voice
+        voice: voice,
+        seed: ttsMethod === "comfyui" && ttsSeed !== "" ? ttsSeed : undefined
       }
     });
     setIsGenDialogOpen(false);
@@ -366,10 +382,27 @@ export function SceneCard({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="default">Default TTS</SelectItem>
-                            {/* Dynamically list from config if possible, or leave as default */}
+                            {ttsWorkflows.map((wf) => (
+                              <SelectItem key={wf} value={wf}>
+                                {wf === "default" ? "Default TTS" : wf.replace(/_/g, " ")}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
+                      </div>
+                    )}
+
+                    {ttsMethod === "comfyui" && (
+                      <div className="grid grid-cols-4 items-start gap-4">
+                        <label className="text-right text-sm pt-1">Seed</label>
+                        <div className="col-span-3">
+                          <SeedInput
+                            label=""
+                            value={ttsSeed}
+                            onChange={setTtsSeed}
+                            hint="Random on first generation, then reused (Drama3: the seed picks the voice). Empty = auto."
+                          />
+                        </div>
                       </div>
                     )}
 
@@ -648,6 +681,7 @@ export function SceneCard({
           isPending={generateMusic.isPending}
           title={`Generate Music — Scene ${index + 1}`}
           defaultMusicPrompt={scene.music_prompt || ""}
+          defaultSeed={scene.music_seed}
           onSubmit={handleGenerateMusic}
         />
       </div>

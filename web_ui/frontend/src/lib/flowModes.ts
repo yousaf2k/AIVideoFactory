@@ -3,9 +3,9 @@
 // dropdown and outputs-per-prompt (x1–x4). Agent mode is never toggled by
 // the automation and stays at its default (off).
 export const FLOW_MODELS = [
-  { value: "Nano Banana Pro", label: "🍌 Nano Banana Pro" },
   { value: "Nano Banana 2 Lite", label: "🍌 Nano Banana 2 Lite" },
   { value: "Nano Banana 2.1", label: "🍌 Nano Banana 2.1" },
+  { value: "Nano Banana 3", label: "🍌 Nano Banana 3" },
 ] as const;
 
 export const FLOW_OUTPUTS = [
@@ -21,5 +21,5 @@ export const FLOW_ASPECT_RATIOS = [
   "4:1", "1:4", "8:1", "1:8",
 ] as const;
 
-export const DEFAULT_FLOW_MODEL = "Nano Banana 2.1";
+export const DEFAULT_FLOW_MODEL = "Nano Banana 3";
 export const DEFAULT_FLOW_OUTPUTS = "x1";

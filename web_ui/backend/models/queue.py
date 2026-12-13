@@ -2,7 +2,7 @@
 Queue data models for AI Video Factory
 """
 from enum import Enum
-from typing import Optional, List
+from typing import Optional, List, Dict
 from pydantic import BaseModel, Field
 from datetime import datetime
 
@@ -65,6 +65,7 @@ class QueueItem(BaseModel):
     video_mode: Optional[str] = Field(None, description="Video generation mode speed parameter")
     video_workflow: Optional[str] = Field(None, description="Override Video Workflow template")
     image_variant: Optional[str] = Field(None, description="Image variant (then/now)")
+    variant_name: Optional[str] = Field(None, description="Character sheet variant name (characters[].variants[] entry) this generation targets")
     video_variant: Optional[str] = Field(None, description="Video variant (meeting/departure)")
     append_image_prompt: Optional[str] = Field(None, description="Append image prompt position ('none', 'start', 'end')")
     generate_soundfx: bool = Field(default=False, description="Auto-generate sound FX after video generation")
@@ -73,12 +74,15 @@ class QueueItem(BaseModel):
     aspect_ratio: Optional[str] = Field(None, description="Aspect ratio for thumbnails/standard shots")
     resolution: Optional[str] = Field(None, description="Resolution string ('480p', '720p', etc.)")
     gemini_mode: Optional[str] = Field(None, description="Gemini model mode (Fast/Thinking/Pro)")
+    flow_model: Optional[str] = Field(None, description="Flow image model picker value ('Nano Banana 3', ...)")
     soundfx_workflow: Optional[str] = Field(None, description="Override Sound FX Workflow template")
     soundfx_prompt: Optional[str] = Field(None, description="Prompt override for sound FX generation")
     music_mode: Optional[str] = Field(None, description="Music generation mode: 'comfyui' or 'geminiweb'")
     music_workflow: Optional[str] = Field(None, description="Override Music Workflow template (comfyui mode)")
     music_prompt: Optional[str] = Field(None, description="Prompt override for music generation")
     background_style: Optional[str] = Field(None, description="Named-style text (styles.json) appended to the end of the background prompt")
+    template_name: Optional[str] = Field(None, description="System sheet prompt template (templates/ folder) to render this sheet's prompt from")
+    template_values: Optional[Dict[str, str]] = Field(None, description="User-filled placeholder values for the sheet template")
     is_poster: bool = Field(default=False, description="Is this a poster-style generation?")
 
     # Asset-library generations (ASSET_IMAGE / ASSET_VIDEO)

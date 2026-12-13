@@ -107,6 +107,7 @@ async def run_asset_image(
         step_progress_callback=step_progress,
         reference_images=reference_paths or None,
         gemini_mode=gen.get("gemini_mode") or None,
+        flow_model=gen.get("flow_model") or None,
         # Browser modes (Flow/GeminiWeb) use the category folder as the
         # project/chat identity — each asset folder gets its own workspace.
         project_title=gen.get("folder") or None,
@@ -258,6 +259,7 @@ class AssetGenerationService:
             if (gemini_model or gemini_thinking)
             else None
         )
+        flow_model = getattr(request, "flow_model", None)
 
         gen: Dict[str, Any] = {
             "id": uuid.uuid4().hex[:12],
@@ -272,6 +274,7 @@ class AssetGenerationService:
             "library": getattr(request, "library", None),
             "mode": getattr(request, "mode", None) or None,
             "gemini_mode": gemini_mode,
+            "flow_model": flow_model,
             "workflow": getattr(request, "workflow", None) or None,
             "aspect_ratio": getattr(request, "aspect_ratio", None) or None,
             "seed": getattr(request, "seed", None),
@@ -314,6 +317,7 @@ class AssetGenerationService:
             seed=gen.get("seed"),
             image_mode=gen.get("mode") if gen["kind"] == "image" else None,
             image_workflow=gen.get("workflow") if gen["kind"] == "image" else None,
+            flow_model=gen.get("flow_model") if gen["kind"] == "image" else None,
             video_mode=getattr(config, "VIDEO_GENERATION_MODE", "comfyui"),
             video_workflow=gen.get("workflow") if gen["kind"] == "video" else None,
             aspect_ratio=gen.get("aspect_ratio"),

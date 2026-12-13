@@ -29,7 +29,10 @@ Return a JSON list where each item contains:
 
 
 ## Shot Distribution & Variety
-- **Follow Requests**: Generate the EXACT number of shots requested per scene (as provided in {USER_INPUT}).
+- **Follow Requests**: Generate the EXACT number of shots requested per scene (as provided in the Input section below).
 - **Narrative Flow**: Organize shots within a scene to create a natural progression (e.g., Establishing Wide -> Medium Action -> Close-up Emotion/Detail).
 - **Camera Variety**: DO NOT repeat the same camera type in a single scene. Each shot must have a unique perspective (e.g., drone, dolly, and static in one scene).
 - **Vocal/Sound Sync**: Ensure the motion prompt describes movement that would take a natural amount of time to execute (not too fast or slow).
+
+## Input
+{USER_INPUT}

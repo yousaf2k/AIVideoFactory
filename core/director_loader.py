@@ -51,6 +51,12 @@ _I2VA_BASE_INCLUDES = {"base/base_shots_standard", "base_shots_standard"}
 # Directories holding shared/base component files (not selectable as run directors)
 BASE_DIR_NAMES = {"base", "common", "cameras", "contexts", "styles", "soundfx", "videoprompt"}
 
+# Trailing standalone input block on base templates (e.g. shots/base/base_shots_*).
+# Kept when a base director is loaded directly, stripped when included inside a
+# wrapper director that already defines its own {USER_INPUT} section so input
+# is never spliced into the prompt twice.
+_TRAILING_INPUT_SECTION_RE = re.compile(r"\n+##\s*Input\s*\n+\{USER_INPUT\}\s*$")
+
 # Valid segment for a NEW director id created from the Web UI (category or
 # name): safe as a filesystem name and never mistaken for a base/component
 # file (those start with "_" or ".")
@@ -447,7 +453,10 @@ class DirectorLoader:
 
             # Recursive call with new base_dir (parent of current include)
             new_seen_paths = seen_paths | {abs_path}
-            return self._process_includes(director_type, include_content, new_seen_paths, base_dir=include_file.parent)
+            expanded = self._process_includes(director_type, include_content, new_seen_paths, base_dir=include_file.parent)
+            if "{USER_INPUT}" in content:
+                expanded = _TRAILING_INPUT_SECTION_RE.sub("", expanded)
+            return expanded
 
         return include_pattern.sub(replace_include, content)
 
@@ -572,7 +581,9 @@ class DirectorLoader:
             Formatted prompt with user input inserted
         """
         prompt = self.load_prompt(director_type, director_name, base_override=base_override)
-        return prompt.replace("{USER_INPUT}", user_input)
+        if "{USER_INPUT}" in prompt:
+            return prompt.replace("{USER_INPUT}", user_input)
+        return f"{prompt.rstrip()}\n\n## Input\n{user_input}\n"
 
     def get_director_info(self, director_type: str) -> dict:
         """

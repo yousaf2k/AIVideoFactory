@@ -2,7 +2,7 @@
 GeminiWeb Music Generator - Browser-based music generation via gemini.google.com
 
 Uses Playwright to automate Chrome browser, navigate to Gemini web UI, submit a
-music generation prompt (sent as "Create a music: ..."), and download the
+duration-led music generation prompt ("30 seconds of ..."), and download the
 resulting audio attachment as an mp3.
 """
 import os
@@ -21,7 +21,8 @@ def generate_music_geminiweb(
     music_prompt: str,
     output_path: str,
     project_title: str = None,
-    gemini_mode: str = None
+    gemini_mode: str = None,
+    duration: float = None
 ) -> Optional[str]:
     """
     Generate music using Gemini web UI via browser automation.
@@ -35,6 +36,8 @@ def generate_music_geminiweb(
         output_path: Where to save the generated audio file (.mp3)
         project_title: Optional title for Gemini Web chat persistence
         gemini_mode: Optional Gemini model mode (Fast/Thinking/Pro)
+        duration: Optional target length in seconds — leads the prompt as
+            "N seconds of <prompt>" when known
 
     Returns:
         Path to the generated audio file, or None if failed
@@ -114,6 +117,9 @@ def generate_music_geminiweb(
 
         if gemini_mode:
             cmd.extend(["--gemini-mode", gemini_mode])
+
+        if duration:
+            cmd.extend(["--duration", str(float(duration))])
 
         try:
             # We use subprocess.run with capture_output=True to cleanly harvest

@@ -36,8 +36,9 @@ extracted to `.mp3` with ffmpeg.
 ## Generation modes
 
 - `comfyui` (default) — runs the selected workflow on ComfyUI.
-- `geminiweb` — sends `"Create a music: <prompt>"` to the Gemini web UI via
-  browser automation and downloads the returned audio attachment.
+- `geminiweb` — sends `"<duration> seconds of <prompt>"` (duration from the
+  shot length or scene duration) to the Gemini web UI via browser automation
+  and downloads the returned audio attachment.
 
 Configure via Settings (`music_generation_mode`, `music_workflow`) or per-request
 in the generation dialog.

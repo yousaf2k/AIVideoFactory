@@ -75,6 +75,7 @@ export default function ProjectDetailPage() {
   const [isUpdatingVideoGeneration, setIsUpdatingVideoGeneration] = useState(false);
   const [fullscreenImageUrl, setFullscreenImageUrl] = useState<string | null>(null);
   const [isGeneratingStory, setIsGeneratingStory] = useState(false);
+  const [isGeneratingShots, setIsGeneratingShots] = useState(false);
 
   // Regeneration Modal State
   const [showRegenModal, setShowRegenModal] = useState<{
@@ -185,6 +186,24 @@ export default function ProjectDetailPage() {
       toast.error(getApiErrorMessage(error, "Failed to generate story. Please try again."));
     } finally {
       setIsGeneratingStory(false);
+    }
+  };
+
+  const handleGenerateShots = async () => {
+    try {
+      setIsGeneratingShots(true);
+      await api.replanShots(projectId, {
+        shots_director: project?.shots_director || "default",
+        max_shot_duration: project?.max_shot_duration || undefined,
+      });
+      queryClient.invalidateQueries({ queryKey: ["project", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      toast.success("Shots generated successfully!");
+    } catch (error) {
+      console.error("Failed to generate shots:", error);
+      toast.error(getApiErrorMessage(error, "Failed to generate shots. Please try again."));
+    } finally {
+      setIsGeneratingShots(false);
     }
   };
 
@@ -394,6 +413,39 @@ export default function ProjectDetailPage() {
               Write Manually
             </Link>
           )}
+        </div>
+      )}
+
+      {/* Shots missing banner — the story is ready but shots were never planned,
+          so offer one-click shot planning instead of an empty Shots Board */}
+      {!project.completed && !project.errors?.story && !storyGenerating &&
+        (project.steps?.story || !!project.story) && totalShotsCount === 0 && (
+        <div className="mb-8 rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 mb-1">
+              {isGeneratingShots ? (
+                <RefreshCw className="w-4 h-4 shrink-0 animate-spin text-indigo-500" />
+              ) : (
+                <Layers className="w-4 h-4 text-indigo-500 shrink-0" />
+              )}
+              <p className="text-sm font-semibold text-indigo-500">
+                {isGeneratingShots ? "Generating shots…" : "Shots not generated yet"}
+              </p>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {isGeneratingShots
+                ? "The AI is planning the shots from your story — this page updates when they're ready."
+                : "Plan the shots from your story to unlock the Shots Board, images, and rendering."}
+            </p>
+          </div>
+          <Button
+            onClick={handleGenerateShots}
+            disabled={isGeneratingShots || storyGenerating}
+            className="shrink-0"
+          >
+            <RefreshCw className={`w-4 h-4 mr-2 ${isGeneratingShots ? "animate-spin" : ""}`} />
+            {isGeneratingShots ? "Generating Shots..." : "Generate Shots"}
+          </Button>
         </div>
       )}
 
@@ -1429,6 +1481,21 @@ export default function ProjectDetailPage() {
           <p className="text-muted-foreground text-sm max-w-sm mx-auto">
             Once you generate a story, shots will appear here for orchestrating the assets.
           </p>
+          {(project.steps?.story || !!project.story) && !isGeneratingShots && (
+            <Button
+              onClick={handleGenerateShots}
+              className="mt-6"
+            >
+              <RefreshCw className="w-4 h-4 mr-2" />
+              Generate Shots
+            </Button>
+          )}
+          {isGeneratingShots && (
+            <p className="mt-6 text-sm text-muted-foreground flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              Generating shots…
+            </p>
+          )}
         </div>
       )}
     </TabsContent>
