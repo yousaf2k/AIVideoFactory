@@ -24,8 +24,8 @@ Web UI and applied in Flow before every generation:
 | Setting | Where in our UI | Default | Behavior in Flow |
 |---------|-----------------|---------|------------------|
 | Media type (Image/Video) | fixed to Image for image generations | Image | switched only if Video is active |
-| Aspect ratio | follows each project's aspect ratio | `16:9` | `16:9`, `4:3`, `1:1`, `3:4`, `9:16` supported; only clicked when it differs |
-| Model | Global Config → *Flow Image Model* | **Nano Banana 2.1** | `Nano Banana Pro`, `Nano Banana 2 Lite`, `Nano Banana 2.1`; only changed when the picker shows a different model |
+| Aspect ratio | follows each project's aspect ratio | `16:9` | `16:9`, `4:3`, `1:1`, `3:4`, `9:16`, `21:9`, `3:2`, `2:3`, `5:4`, `4:5`, `4:1`, `1:4`, `8:1`, `1:8` supported; picked from the aspect-ratio menu only when it differs |
+| Model | Generate dialog *Flow Model* select (fallback: Global Config → *Flow Image Model*) | **Nano Banana 3** | `Nano Banana 2 Lite`, `Nano Banana 2.1`, `Nano Banana 3`; only changed when the picker shows a different model |
 | Outputs per prompt | Global Config → *Flow Outputs* | **x1** | `x1`–`x4`; only clicked when it differs |
 | Director mode | shown as fixed "Off (default)" | **Off** | **never toggled** by the automation |
 
@@ -69,6 +69,16 @@ Flow's project grid and the title-based card search works as a fallback:
      prompts are first rendered into English label keywords via one LLM call
      (`_label_hints_for_prompt`, logged as `label hints for tile matching`) and the tile is
      matched against those (`hint-match 0.60`). ASCII-only prompts skip the LLM entirely.
+   - **Ownership under concurrency**: matched tiles are atomically claimed in
+     `output/flow_tile_claims.json` (pid + timestamp); tiles claimed by a live sibling are
+     skipped, a lost claim race means the tile was a sibling's and the worker keeps waiting.
+     With no sibling slot held, a single new tile is accepted even with a generic label.
+   - **Queued generations**: while a busy tile (progress %, 'Queued', shimmer) matching our
+     prompt is visible, the wait extends up to `FLOWWEB_BUSY_WAIT_EXTEND` seconds beyond
+     `FLOWWEB_TIMEOUT` — heavily queued models (Nano Banana 3) often outlast the nominal
+     timeout. On timeout a tile is saved only when it is the single unclaimed candidate;
+     with several unclaimed tiles the run fails and retries instead of saving whichever
+     sibling image happened to finish first.
 
 ## How a Generation Runs
 
@@ -92,7 +102,10 @@ Flow's project grid and the title-based card search works as a fallback:
    - Flow's **Uploading image…** modal is awaited (dismissed + retried when stuck) because
      its backdrop blocks every other control.
 4. Type the prompt into the editor and click the arrow (Start generation) button.
-5. Wait for the new tile to finish rendering (percentage indicator gone, image loaded).
+5. Wait for OUR tile to finish rendering (percentage indicator gone, image loaded): the tile
+   label must word-match the prompt, or — when no sibling worker holds a generation slot —
+   be the only new tile. A still-generating tile matching the prompt extends the wait by up
+   to `FLOWWEB_BUSY_WAIT_EXTEND` past `FLOWWEB_TIMEOUT` (queued Nano Banana 3 runs).
 6. Download: native download action if available, else an authenticated fetch of the tile's
    same-origin URL (`https://flow.google.com/asb/...`), converted to PNG. An element screenshot
    is the last-resort fallback.
@@ -105,10 +118,11 @@ Failures save diagnostic screenshots next to the target image path
 
 ```bash
 FLOWWEB_URL=https://flow.google.com/
-FLOW_IMAGE_MODEL=Nano Banana 2.1   # Nano Banana Pro | Nano Banana 2 Lite | Nano Banana 2.1
+FLOW_IMAGE_MODEL=Nano Banana 3   # Nano Banana 2 Lite | Nano Banana 2.1 | Nano Banana 3
 FLOW_IMAGE_OUTPUTS=x1              # x1 | x2 | x3 | x4
 FLOW_AGENT_MODE=false              # stays off; automation never toggles Director
 FLOWWEB_TIMEOUT=300                # seconds to wait for a generation
+FLOWWEB_BUSY_WAIT_EXTEND=240       # extra seconds while our tile is still generating
 FLOW_PROJECT_CONCURRENCY=2         # parallel generations inside ONE Flow project
 ```
 
@@ -122,6 +136,7 @@ Browser settings are shared with GeminiWeb (`PLAYWRIGHT_BROWSER`, `PLAYWRIGHT_CH
 - `web_ui/backend/api/config_api.py` — `flow_image_model` / `flow_image_outputs` config endpoints
 - `web_ui/frontend/src/lib/flowModes.ts` — model/output choices for the UI
 - `tests/unit/test_flowweb_image.py` — offline unit tests
+- `output/flow_tile_claims.json` — cross-process tile ownership (claim per downloaded tile)
 
 ## Troubleshooting
 

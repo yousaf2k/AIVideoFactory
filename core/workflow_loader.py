@@ -104,3 +104,30 @@ def get_workflow_loader() -> WorkflowLoader:
     if _workflow_loader is None:
         _workflow_loader = WorkflowLoader()
     return _workflow_loader
+
+
+def inject_seed(workflow: Dict[str, Any], seed_node_id: Optional[str], seed: Optional[int]) -> bool:
+    """Write a seed into a workflow's seed node (API-format dict).
+
+    The seed node is identified by the workflow config's ``seed_node_id``
+    (discovered from a ``[seed]`` title tag or class heuristics). Input name
+    resolution follows ComfyUI conventions: ``noise_seed`` (KSamplerAdvanced /
+    RandomNoise graphs) first, then ``seed``, then ``value`` (the FLFI2V
+    fallback). Returns True when a value was written.
+
+    A None seed leaves the workflow untouched (the JSON's baked-in seed runs).
+    """
+    if seed is None or not seed_node_id or seed_node_id not in workflow:
+        return False
+
+    node = workflow.get(seed_node_id)
+    if not isinstance(node, dict):
+        return False
+    inputs = node.setdefault("inputs", {})
+    for key in ("noise_seed", "seed", "value"):
+        if key in inputs:
+            inputs[key] = int(seed)
+            return True
+    # No known seed input — default to "seed" so the node still receives it
+    inputs["seed"] = int(seed)
+    return True

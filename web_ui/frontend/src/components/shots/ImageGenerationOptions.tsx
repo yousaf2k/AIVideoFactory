@@ -17,7 +17,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
 import { useConfig } from "@/hooks/useDirectors";
 import {
   GEMINI_MODELS,
@@ -27,6 +26,8 @@ import {
   decodeLegacyGeminiMode,
 } from "@/lib/geminiModes";
 import { loadGenPref, saveGenPref } from "@/lib/generationPrefs";
+import { FLOW_MODELS, DEFAULT_FLOW_MODEL } from "@/lib/flowModes";
+import { SeedInput } from "@/components/ui/seed-input";
 
 export interface ImageGenerationOptionsValue {
   mode: string; // comfyui | gemini | geminiweb | flow
@@ -34,6 +35,7 @@ export interface ImageGenerationOptionsValue {
   seed: number | "";
   geminiModel: string; // geminiweb picker value
   geminiThinking: string; // geminiweb thinking level
+  flowModel: string; // flow picker value
 }
 
 /** Fields shared by both dialogs' submit payloads. */
@@ -48,6 +50,7 @@ export function imageOptionsToRequest(value: ImageGenerationOptionsValue) {
         : undefined,
     gemini_model: value.mode === "geminiweb" ? value.geminiModel : undefined,
     gemini_thinking: value.mode === "geminiweb" ? value.geminiThinking : undefined,
+    flow_model: value.mode === "flow" ? value.flowModel : undefined,
   };
 }
 
@@ -56,7 +59,7 @@ export function imageOptionsToRequest(value: ImageGenerationOptionsValue) {
  * config whenever `active` turns true (dialog opened on the image type).
  * Every change is persisted back, keyed by `projectKey`.
  */
-export function useImageGenerationOptions(projectKey: string, active: boolean) {
+export function useImageGenerationOptions(projectKey: string, active: boolean, initialSeed?: number | null) {
   const { data: globalConfig } = useConfig();
 
   const [mode, setMode] = useState("comfyui");
@@ -64,9 +67,13 @@ export function useImageGenerationOptions(projectKey: string, active: boolean) {
   const [seed, setSeed] = useState<number | "">("");
   const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [geminiThinking, setGeminiThinking] = useState(DEFAULT_GEMINI_THINKING);
+  const [flowModel, setFlowModel] = useState(DEFAULT_FLOW_MODEL);
 
   useEffect(() => {
     if (!active) return;
+
+    // Pre-fill the shot's sticky image seed (empty = auto)
+    setSeed(typeof initialSeed === "number" ? initialSeed : "");
 
     // Restore chain: this project's own last-used value -> the global
     // default (mirrored on every selection change anywhere) -> the .env
@@ -108,7 +115,12 @@ export function useImageGenerationOptions(projectKey: string, active: boolean) {
         globalConfig?.geminiweb_thinking ||
         DEFAULT_GEMINI_THINKING
     );
-  }, [active, projectKey, globalConfig]);
+    setFlowModel(
+      localStorage.getItem(`flow_model_${projectKey}`) ||
+        globalConfig?.flow_image_model ||
+        DEFAULT_FLOW_MODEL
+    );
+  }, [active, projectKey, globalConfig, initialSeed]);
 
   const value: ImageGenerationOptionsValue = {
     mode,
@@ -116,6 +128,7 @@ export function useImageGenerationOptions(projectKey: string, active: boolean) {
     seed,
     geminiModel,
     geminiThinking,
+    flowModel,
   };
 
   return {
@@ -137,6 +150,10 @@ export function useImageGenerationOptions(projectKey: string, active: boolean) {
       setGeminiThinking(val);
       saveGenPref("gemini_thinking", projectKey, val);
     },
+    selectFlowModel: (val: string) => {
+      setFlowModel(val);
+      localStorage.setItem(`flow_model_${projectKey}`, val);
+    },
   };
 }
 
@@ -147,6 +164,7 @@ export function ImageGenerationOptions({
   onSeedChange,
   onSelectGeminiModel,
   onSelectGeminiThinking,
+  onSelectFlowModel,
 }: {
   value: ImageGenerationOptionsValue;
   onSelectMode: (val: string) => void;
@@ -154,6 +172,7 @@ export function ImageGenerationOptions({
   onSeedChange: (val: number | "") => void;
   onSelectGeminiModel: (val: string) => void;
   onSelectGeminiThinking: (val: string) => void;
+  onSelectFlowModel: (val: string) => void;
 }) {
   const { data: globalConfig } = useConfig();
 
@@ -181,12 +200,31 @@ export function ImageGenerationOptions({
       </div>
 
       {value.mode === "flow" && (
-        <div className="rounded-md border border-border/50 p-3 text-xs">
+        <div className="space-y-3 rounded-md border border-border/50 p-3 text-xs">
+          <div>
+            <label className="block text-xs font-medium text-muted-foreground mb-1">
+              Flow Model
+            </label>
+            <Select value={value.flowModel} onValueChange={onSelectFlowModel}>
+              <SelectTrigger>
+                <SelectValue placeholder="Select Flow Model" />
+              </SelectTrigger>
+              <SelectContent>
+                {FLOW_MODELS.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-[10px] text-muted-foreground mt-1">
+              Defaults to {DEFAULT_FLOW_MODEL}; the Configuration page sets the
+              fallback when no model is chosen here.
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-x-4 gap-y-1">
             <div className="flex justify-between gap-2">
-              <span className="text-muted-foreground">Model</span>
+              <span className="text-muted-foreground">Outputs</span>
               <span className="font-medium">
-                {globalConfig?.flow_image_model || "Nano Banana 2.1"}
+                {globalConfig?.flow_image_outputs || "x1"}
               </span>
             </div>
             <div className="flex justify-between gap-2">
@@ -259,22 +297,12 @@ export function ImageGenerationOptions({
             </Select>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1">
-              Noise Seed (Optional)
-            </label>
-            <Input
-              type="number"
-              value={value.seed}
-              onChange={(e) =>
-                onSeedChange(e.target.value === "" ? "" : parseInt(e.target.value))
-              }
-              placeholder="Random"
-            />
-            <p className="text-[10px] text-muted-foreground mt-1">
-              Leave blank for automatic seed (1 for 1st version, random otherwise).
-            </p>
-          </div>
+          <SeedInput
+            label="Noise Seed"
+            value={value.seed}
+            onChange={onSeedChange}
+            hint="Random on first generation, then reused for this shot. Empty = auto."
+          />
         </>
       )}
     </>

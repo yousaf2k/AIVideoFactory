@@ -323,7 +323,91 @@ class AssetService:
         return entry
 
     def list_category(self, cat: str, library_slug: Optional[str] = None) -> List[Dict[str, Any]]:
+        # Virtual system sheet templates (committed templates/ folder) live
+        # under t/System/<Kind> — refs are "sys/{kind}/{name}".
+        if (cat or "").startswith("t/System"):
+            parts = [p for p in cat.split("/") if p]
+            if len(parts) >= 3:
+                return self.system_template_entries(parts[2])
+            return self.system_template_entries()
         cat = self._validate_cat(cat)
+
+    def system_template_entries(self, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+        """System sheet templates as text-asset entries (refs "sys/{kind}/{name}").
+        `kind` accepts the key ('character') or the display folder ('Character Sheets')."""
+        from core.sheet_templates import list_sheet_templates, TEMPLATE_KINDS
+        if kind:
+            keys = [k for k, d in TEMPLATE_KINDS.items() if k == kind or d == kind]
+            if not keys:
+                raise ValueError(f"Unknown template kind: {kind}")
+            kinds = keys
+        else:
+            kinds = list(TEMPLATE_KINDS.keys())
+        entries: List[Dict[str, Any]] = []
+        for k in kinds:
+            display = TEMPLATE_KINDS[k]
+            for t in list_sheet_templates(k):
+                name = t["name"]
+                entries.append({
+                    "ref": f"sys/{k}/{name}",
+                    "library": "system",
+                    "id": name,
+                    "title": name,
+                    "type": "text",
+                    "letter": "t",
+                    "cat": f"t/System/{display}",
+                    "category": f"Templates/System/{display}",
+                    "filename": f"{name}.md",
+                    "path": "",
+                    "ext": "md",
+                    "url": "",
+                    "thumb_url": None,
+                    "size_bytes": 0,
+                    "modified_at": None,
+                })
+        return entries
+
+    def system_template_parts(self, ref: str) -> tuple:
+        """Split a "sys/{kind}/{name}" ref -> (kind, name); ValueError otherwise."""
+        parts = [p.strip() for p in ref.split("/") if p]
+        if len(parts) != 3 or parts[0] != "sys" or parts[1] not in ("character", "prop", "background", "shared"):
+            raise ValueError(f"Invalid system template ref: {ref}")
+        return parts[1], "/".join(parts[2:])
+
+    def get_system_template_entry(self, ref: str) -> Dict[str, Any]:
+        kind, name = self.system_template_parts(ref)
+        entries = self.system_template_entries(kind)
+        for e in entries:
+            if e["id"] == name:
+                return e
+        raise FileNotFoundError(f"System template not found: {ref}")
+
+    def read_system_template(self, ref: str, inline: bool = False) -> Dict[str, Any]:
+        """read_text-shaped payload for a sys/ template ref."""
+        kind, name = self.system_template_parts(ref)
+        from core.sheet_templates import read_sheet_template
+        content = read_sheet_template(kind, name, inline=inline)
+        return {
+            "ref": ref,
+            "id": name,
+            "title": name,
+            "filename": f"{name}.md",
+            "ext": "md",
+            "content": content,
+        }
+
+    def write_system_template(self, ref: str, content: str) -> Dict[str, Any]:
+        kind, name = self.system_template_parts(ref)
+        from core.sheet_templates import save_sheet_template
+        save_sheet_template(kind, name, content)
+        return {
+            "ref": ref,
+            "id": name,
+            "title": name,
+            "filename": f"{name}.md",
+            "ext": "md",
+            "content": content,
+        }
         library_path = self._library_path(library_slug)
         with self._lock:
             letter, dir_abs, segments = self.resolve_category(library_path, cat, create=False)
@@ -380,6 +464,26 @@ class AssetService:
                         "letter": letter, "path": path, "count": managed, "children": children}
 
             nodes.append(build(root, []))
+
+        # Virtual node: system sheet templates (the committed templates/
+        # folder) surface inside the Templates category so they browse, edit
+        # and delete exactly like user templates.
+        try:
+            from core.sheet_templates import list_sheet_templates, TEMPLATE_KINDS
+            t_node = next((n for n in nodes if n["letter"] == "t"), None)
+            if t_node is not None:
+                children, total = [], 0
+                for k, display in TEMPLATE_KINDS.items():
+                    count = len(list_sheet_templates(k))
+                    total += count
+                    children.append({"name": display, "letter": "t",
+                                     "path": f"t/System/{display}", "count": count,
+                                     "children": []})
+                t_node["children"].append({"name": "System", "letter": "t",
+                                           "path": "t/System", "count": total,
+                                           "children": children})
+        except Exception:
+            pass  # template store unavailable — browse without the virtual node
         return nodes
 
     # ------------------------------------------------------------------

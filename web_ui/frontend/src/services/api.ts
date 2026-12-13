@@ -219,7 +219,10 @@ class ApiClient {
     characterIndex: number,
     request: {
       variant: string;
+      variant_name?: string;
       prompt_override?: string;
+      template?: string;
+      template_values?: Record<string, string>;
       image_mode?: string;
       image_workflow?: string;
       seed?: number;
@@ -236,11 +239,51 @@ class ApiClient {
     return response.data;
   }
 
+  /** System sheet prompt templates (committed templates/ folder) */
+  async getSheetTemplates(kind: string): Promise<Array<{ name: string }>> {
+    const response = await this.client.get(`/api/config/sheet-templates`, { params: { kind } });
+    return response.data?.templates ?? [];
+  }
+
+  async getSheetTemplate(kind: string, name: string): Promise<{ content: string }> {
+    const response = await this.client.get(`/api/config/sheet-template`, { params: { kind, name } });
+    return response.data;
+  }
+
+  async saveSheetTemplate(kind: string, name: string, content: string): Promise<any> {
+    const response = await this.client.put(`/api/config/sheet-template`, { kind, name, content });
+    return response.data;
+  }
+
+  async createSheetTemplate(kind: string, name: string, content: string): Promise<any> {
+    const response = await this.client.post(`/api/config/sheet-template?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}`, { content });
+    return response.data;
+  }
+
+  async deleteSheetTemplate(kind: string, name: string): Promise<any> {
+    const response = await this.client.delete(`/api/config/sheet-template`, { params: { kind, name } });
+    return response.data;
+  }
+
+  /** Remove a character variants[] entry (the sheet file stays on disk) */
+  async deleteCharacterVariant(
+    projectId: string,
+    characterIndex: number,
+    variantName: string
+  ): Promise<any> {
+    const response = await this.client.delete(
+      `/api/projects/${projectId}/story/characters/${characterIndex}/variants/${encodeURIComponent(variantName)}`
+    );
+    return response.data;
+  }
+
   async generatePropReferenceImage(
     projectId: string,
     propIndex: number,
     request: {
       prompt_override?: string;
+      template?: string;
+      template_values?: Record<string, string>;
       image_mode?: string;
       image_workflow?: string;
       seed?: number;
@@ -269,11 +312,12 @@ class ApiClient {
     projectId: string,
     characterIndex: number,
     ref: string,
-    variant: string = 'character'
+    variant: string = 'character',
+    variantName?: string
   ): Promise<any> {
     const response = await this.client.post(
       `/api/projects/${projectId}/story/characters/${characterIndex}/use-asset`,
-      { ref, variant }
+      { ref, variant, variant_name: variantName }
     );
     return response.data;
   }
@@ -297,7 +341,8 @@ class ApiClient {
     imageVariant?: string,
     geminiMode?: string,
     geminiModel?: string,
-    geminiThinking?: string
+    geminiThinking?: string,
+    flowModel?: string
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/shots/${shotIdOrIndex}/generate-image`, {
       force,
@@ -309,6 +354,7 @@ class ApiClient {
       gemini_mode: geminiMode || undefined,
       gemini_model: geminiModel || undefined,
       gemini_thinking: geminiThinking || undefined,
+      flow_model: flowModel || undefined,
     });
   }
 
@@ -329,7 +375,8 @@ class ApiClient {
     soundfxPrompt?: string,
     geminiModel?: string,
     geminiThinking?: string,
-    noMusic?: boolean
+    noMusic?: boolean,
+    seed?: number
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/shots/${shotIdOrIndex}/generate-video`, {
       force,
@@ -347,6 +394,7 @@ class ApiClient {
       gemini_thinking: geminiThinking || undefined,
       soundfx_workflow: soundfxWorkflow || undefined,
       soundfx_prompt: soundfxPrompt || undefined,
+      seed,
     });
   }
 
@@ -355,12 +403,14 @@ class ApiClient {
     shotIdOrIndex: string | number,
     force: boolean = false,
     workflow?: string,
-    promptOverride?: string
+    promptOverride?: string,
+    seed?: number
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/shots/${shotIdOrIndex}/generate-soundfx`, {
       force,
       workflow,
-      prompt_override: promptOverride
+      prompt_override: promptOverride,
+      seed,
     });
   }
 
@@ -370,20 +420,22 @@ class ApiClient {
     force: boolean = false,
     mode?: string,
     workflow?: string,
-    promptOverride?: string
+    promptOverride?: string,
+    seed?: number
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/shots/${shotIdOrIndex}/generate-music`, {
       force,
       mode,
       workflow,
-      prompt_override: promptOverride
+      prompt_override: promptOverride,
+      seed,
     });
   }
 
   async generateSceneMusic(
     projectId: string,
     sceneId: number,
-    config?: { force?: boolean, mode?: string, workflow?: string, prompt_override?: string }
+    config?: { force?: boolean, mode?: string, workflow?: string, prompt_override?: string, seed?: number }
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneId}/generate-music`, config || {});
   }
@@ -398,6 +450,8 @@ class ApiClient {
       workflow?: string;
       image_model?: string;
       background_style?: string;
+      template?: string;
+      template_values?: Record<string, string>;
     }
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneId}/generate-background`, request || {});
@@ -518,7 +572,7 @@ class ApiClient {
   async generateSceneNarration(
     projectId: string,
     sceneIndex: number,
-    request: { tts_method?: string, tts_workflow?: string, voice?: string }
+    request: { tts_method?: string, tts_workflow?: string, voice?: string, seed?: number }
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneIndex}/generate-narration`, request);
   }
@@ -535,7 +589,7 @@ class ApiClient {
   async batchGenerateNarration(
     projectId: string,
     sceneIndices: number[],
-    config?: { tts_method?: string, tts_workflow?: string, voice?: string }
+    config?: { tts_method?: string, tts_workflow?: string, voice?: string, seed?: number }
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/story/batch-generate-narration`, {
       scene_indices: sceneIndices,
@@ -622,6 +676,7 @@ class ApiClient {
       gemini_mode?: string;
       gemini_model?: string;
       gemini_thinking?: string;
+      flow_model?: string;
       soundfx_workflow?: string;
       soundfx_prompt?: string;
       generate_music?: boolean;
@@ -629,6 +684,10 @@ class ApiClient {
       music_workflow?: string;
       music_prompt?: string;
       background_style?: string;
+      character_template?: string;
+      prop_template?: string;
+      background_template?: string;
+      template_values?: Record<string, string>;
     }
   ): Promise<any> {
     const response = await this.client.post(`/api/projects/${projectId}/shots/batch-generate`, data);

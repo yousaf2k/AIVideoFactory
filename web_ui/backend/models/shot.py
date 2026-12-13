@@ -59,6 +59,16 @@ class Shot(BaseModel):
     # Asset references (asset library feature)
     reference_asset_ids: Optional[List[str]] = Field(default=None, description="Ordered asset refs attached to this shot: 'i/{id}' library refs, '{library}/i/{id}' for non-default libraries, or 'p/{project_id}/{media_dir}/{filename}' for other projects' media. First = primary reference.")
     synced_character_asset_refs: Optional[List[str]] = Field(default=None, description="Internal bookkeeping: refs attached by ProjectManager.sync_character_asset_refs (character reference images). Replaced on the next sync; never includes user-attached refs.")
+    synced_video_ref_asset_refs: Optional[List[str]] = Field(default=None, description="Internal bookkeeping: refs attached by ProjectManager.sync_shot_video_refs (r2v: character sheets + background + props). Replaced on the next sync; never includes user-attached refs.")
+    character_variants: Optional[Dict[str, str]] = Field(default=None, description="Manual character-sheet variant override for this shot: {character_display_name: variant_name}. Wins over the variant's scene list; absent/unknown names fall back to the base sheet.")
+
+    # Sticky generation seeds (ComfyUI sampler reproducibility): the first
+    # generation rolls a random seed and stores it here; later generations
+    # reuse it. A request-level seed overrides both.
+    image_seed: Optional[int] = Field(default=None, description="Seed used by the last (or next) ComfyUI image generation")
+    video_seed: Optional[int] = Field(default=None, description="Seed used by the last (or next) ComfyUI video generation")
+    soundfx_seed: Optional[int] = Field(default=None, description="Seed used by the last (or next) ComfyUI sound FX generation")
+    music_seed: Optional[int] = Field(default=None, description="Seed used by the last (or next) ComfyUI music generation")
 
     class Config:
         json_schema_extra = {
@@ -88,6 +98,7 @@ class UpdateShotRequest(BaseModel):
     duration: Optional[float] = Field(default=None, ge=1, le=60, description="Rendered clip length in seconds")
     image_prompt: Optional[str] = None
     motion_prompt: Optional[str] = None
+    character_variants: Optional[Dict[str, str]] = Field(default=None, description="Manual character-sheet variant override: {character name: variant name}. Empty dict clears overrides.")
     video_prompt: Optional[str] = None
     prompt_type: Optional[str] = None
     camera: Optional[str] = None
@@ -101,6 +112,11 @@ class UpdateShotRequest(BaseModel):
     departure_video_prompt: Optional[str] = None
     soundfx_prompt: Optional[str] = None
     music_prompt: Optional[str] = None
+    # Manual seed edits (None = keep auto/sticky behavior)
+    image_seed: Optional[int] = None
+    video_seed: Optional[int] = None
+    soundfx_seed: Optional[int] = None
+    music_seed: Optional[int] = None
 
 
 class UpdateShotSettingsRequest(BaseModel):
@@ -123,6 +139,7 @@ class RegenerateImageRequest(BaseModel):
     gemini_mode: Optional[str] = Field(default=None, description="Override Gemini model mode")
     gemini_model: Optional[str] = Field(default=None, description="Exact Gemini Web model ('3.5 Flash-Lite', '3.8 Flash', '3.1 Pro')")
     gemini_thinking: Optional[str] = Field(default=None, description="Exact Gemini Web thinking level ('Low', 'Medium', 'High')")
+    flow_model: Optional[str] = Field(default=None, description="Exact Flow model picker value ('Nano Banana 2 Lite', 'Nano Banana 2.1', 'Nano Banana 3')")
 
 
 
@@ -144,6 +161,7 @@ class RegenerateVideoRequest(BaseModel):
     soundfx_workflow: Optional[str] = Field(default=None, description="Override sound FX workflow")
     soundfx_prompt: Optional[str] = Field(default=None, description="Prompt override for sound FX generation")
     no_music: bool = Field(default=False, description="Strip the non_diegetic_music section from the H3 video prompt before generation")
+    seed: Optional[int] = Field(default=None, description="Specific ComfyUI seed (None = sticky shot seed, rolling a random one on first generation)")
 
 
 class BatchRegenerateRequest(BaseModel):
@@ -169,6 +187,7 @@ class BatchRegenerateRequest(BaseModel):
     gemini_mode: Optional[str] = Field(default=None, description="Override Gemini model mode")
     gemini_model: Optional[str] = Field(default=None, description="Exact Gemini Web model ('3.5 Flash-Lite', '3.8 Flash', '3.1 Pro')")
     gemini_thinking: Optional[str] = Field(default=None, description="Exact Gemini Web thinking level ('Low', 'Medium', 'High')")
+    flow_model: Optional[str] = Field(default=None, description="Exact Flow model picker value for image generations ('Nano Banana 2 Lite', 'Nano Banana 2.1', 'Nano Banana 3')")
     soundfx_workflow: Optional[str] = Field(default=None, description="Override sound FX workflow")
     soundfx_prompt: Optional[str] = Field(default=None, description="Prompt override for sound FX generation")
     generate_music: bool = Field(default=False, description="Also generate music for the selected shots")
@@ -176,7 +195,12 @@ class BatchRegenerateRequest(BaseModel):
     music_mode: Optional[str] = Field(default=None, description="Music generation mode: 'comfyui' or 'geminiweb'")
     music_workflow: Optional[str] = Field(default=None, description="Override music workflow (comfyui mode)")
     music_prompt: Optional[str] = Field(default=None, description="Prompt override for music generation")
+    seed: Optional[int] = Field(default=None, description="Specific ComfyUI seed applied to every queued generation (None = per-item sticky seeds)")
     background_style: Optional[str] = Field(default=None, description="Named-style text (styles.json) appended to queued background-sheet prompts (r2v)")
+    character_template: Optional[str] = Field(default=None, description="System sheet template name (templates/Character Sheets) for batched character sheets")
+    prop_template: Optional[str] = Field(default=None, description="System sheet template name (templates/Props) for batched prop sheets")
+    background_template: Optional[str] = Field(default=None, description="System sheet template name (templates/Backgrounds) for batched background sheets")
+    template_values: Optional[Dict[str, str]] = Field(default=None, description="User-filled template placeholder values (e.g. the chosen Style)")
 
 
 class ReplanShotsRequest(BaseModel):
@@ -223,6 +247,7 @@ class RegenerateSoundFXRequest(BaseModel):
     force: bool = Field(default=False, description="Force regeneration even if sound FX exists")
     workflow: Optional[str] = Field(default=None, description="Specific sound FX workflow to use")
     prompt_override: Optional[str] = Field(default=None, description="Override the sound FX prompt")
+    seed: Optional[int] = Field(default=None, description="Specific ComfyUI seed (None = sticky shot seed, rolling a random one on first generation)")
 
 
 class RegenerateMusicRequest(BaseModel):
@@ -231,4 +256,5 @@ class RegenerateMusicRequest(BaseModel):
     mode: Optional[str] = Field(default=None, description="Music generation mode: 'comfyui' or 'geminiweb' (None = config default)")
     workflow: Optional[str] = Field(default=None, description="Specific music workflow to use (comfyui mode)")
     prompt_override: Optional[str] = Field(default=None, description="Override the music prompt")
+    seed: Optional[int] = Field(default=None, description="Specific ComfyUI seed (None = sticky shot seed, rolling a random one on first generation)")
 

@@ -260,6 +260,15 @@ heuristics:
 
 - Video: `[prompt]`, `[image_in]`, `[video_out]`, `[seed]`, `[ref_N]` (r2v reference slots; FLFI2V uses `[image_in_first]` / `[image_in_last]`)
 - Images: `[positive]`, `[negative]`, `[ksampler]`, `[vae]`, `[save]`; IPAdapter flows use `[reference]` / `[ipadapter]`
+- Sound FX / Music / Voice: `[seed]` on the sampler/generate node (also found
+  by heuristics — any node with a `seed` / `noise_seed` input)
+
+**Seeds**: every ComfyUI generation supports a sticky seed. The first
+generation for a shot/scene rolls a random seed and stores it
+(`image_seed` / `video_seed` / `soundfx_seed` / `music_seed` on the shot,
+`narration_seed` / `music_seed` on the scene); regenerations reuse it so
+outputs are reproducible. Generation dialogs expose a ± stepper and dice
+re-roll; an explicit seed there always wins.
 
 To add a workflow: save it (API format preferred) into `workflow/video/` or
 `workflow/image/`, tag its nodes, restart the web UI, and pick it in the

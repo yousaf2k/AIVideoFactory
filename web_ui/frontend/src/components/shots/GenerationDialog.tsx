@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { loadGenPref, saveGenPref } from "@/lib/generationPrefs";
 import { X, RotateCw } from "lucide-react";
@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import { SeedInput } from "@/components/ui/seed-input";
 import { useConfig } from "@/hooks/useDirectors";
 import { api } from "@/services/api";
 import {
@@ -41,14 +42,18 @@ export interface GenerationConfig {
   gemini_mode?: string;
   gemini_model?: string;
   gemini_thinking?: string;
+  /** Flow image model picker value (mode === "flow" image generations). */
+  flow_model?: string;
   soundfxWorkflow?: string;
   soundfxPrompt?: string;
   musicMode?: string;
   musicWorkflow?: string;
   musicPrompt?: string;
   noMusic?: boolean;
-  /** Resolved styles.json text for reference sheets / scene backgrounds. */
-  backgroundStyle?: string;
+  /** System sheet template name (templates/ folder) for this sheet. */
+  template?: string;
+  /** User-filled template placeholder values (e.g. the chosen Style). */
+  templateValues?: Record<string, string>;
 }
 
 interface GenerationDialogProps {
@@ -62,19 +67,26 @@ interface GenerationDialogProps {
   defaultPromptOverride?: string;
   defaultSoundFXPrompt?: string;
   defaultMusicPrompt?: string;
+  /** The item's stored sticky seed (image/video/soundfx/music). Empty = auto. */
+  defaultSeed?: number | null;
   hidePrompt?: boolean;
   isFLFI2V?: boolean;
   isThenImage?: boolean;
   defaultUseOverride?: boolean;
   /**
-   * Show the Reference Style picker (styles.json) for image generations —
-   * used by the character/prop sheet and scene background flows. The choice
-   * persists per project under `styleStorageKey` and is resolved to its text
-   * at submit time (`backgroundStyle`).
+   * Show the Sheet Template picker (system templates from the committed
+   * templates/ folder) for image generations — replaces the old Reference
+   * Style picker on the character/prop sheet and scene background flows.
+   * The selected template renders the prompt server-side ({name}/{description}
+   * auto-fill from the context; {Style:...} and other {fields} are fillable
+   * right here).
    */
-  withReferenceStyle?: boolean;
-  styleStorageKey?: string;
-  styleLabel?: string;
+  sheetTemplateKind?: "character" | "prop" | "background";
+  /** Values auto-filling template placeholders from the sheet's context. */
+  templateContext?: Record<string, string>;
+  /** Extra controls rendered inside the dialog body (image type) — e.g. the
+   *  batch flow's per-kind template selects. */
+  extraImageContent?: React.ReactNode;
 }
 
 export function GenerationDialog({
@@ -88,31 +100,116 @@ export function GenerationDialog({
   defaultPromptOverride = "",
   defaultSoundFXPrompt = "",
   defaultMusicPrompt = "",
+  defaultSeed = null,
   hidePrompt = false,
   isFLFI2V = false,
   isThenImage = false,
   defaultUseOverride = false,
-  withReferenceStyle = false,
-  styleStorageKey,
-  styleLabel = "Reference Style",
+  sheetTemplateKind,
+  templateContext,
+  extraImageContent,
 }: GenerationDialogProps) {
   const { data: globalConfig } = useConfig();
   // Image mode/workflow/seed/Gemini picker state — shared with the asset
-  // library generate dialog via ImageGenerationOptions.
-  const imgOpts = useImageGenerationOptions(projectId, isOpen && type === "image");
+  // library generate dialog via ImageGenerationOptions. The shot's sticky
+  // image seed pre-fills the seed stepper.
+  const imgOpts = useImageGenerationOptions(projectId, isOpen && type === "image", defaultSeed);
 
-  // Reference style (styles.json via /api/config/styles) — same cached list
-  // the story-edit pickers use. Selected by name, resolved to its style text
-  // at submit time so config edits apply without stale copies.
-  const styleKey = styleStorageKey || `sheet_style_${projectId}`;
-  const showStyle = isOpen && type === "image" && withReferenceStyle;
-  const [styleName, setStyleName] = useState("none");
-  const { data: styleOptions = [] } = useQuery({
-    queryKey: ["background-styles"],
-    queryFn: () => api.getBackgroundStyles().catch(() => []),
+  // Sheet template (system templates from the committed templates/ folder) —
+  // replaces the old Reference Style picker. Selected by name; its {fields}
+  // render as inputs and the server renders the final prompt.
+  const templateKey = sheetTemplateKind ? `sheet_template_${sheetTemplateKind}_${projectId}` : "";
+  const showTemplates = isOpen && type === "image" && !!sheetTemplateKind;
+  const [templateName, setTemplateName] = useState("none");
+  const [templateContent, setTemplateContent] = useState("");
+  const [templateValues, setTemplateValues] = useState<Record<string, string>>({});
+  const { data: templateOptions = [] } = useQuery({
+    queryKey: ["sheet-templates", sheetTemplateKind],
+    queryFn: () => api.getSheetTemplates(sheetTemplateKind!).catch(() => []),
     staleTime: 5 * 60 * 1000,
-    enabled: showStyle,
+    enabled: showTemplates,
   });
+  const { data: templateData } = useQuery({
+    queryKey: ["sheet-template", sheetTemplateKind, templateName],
+    queryFn: () => api.getSheetTemplate(sheetTemplateKind!, templateName),
+    enabled: showTemplates && !!templateName && templateName !== "none",
+  });
+  useEffect(() => {
+    setTemplateContent(templateData?.content || "");
+    // Pre-fill fields from the sheet's context ({name}, {description}, ...);
+    // dropdown fields default to their FIRST option's value (what the closed
+    // dropdown displays) so the default is what actually gets submitted.
+    const defaults: Record<string, string> = {};
+    for (const [, body] of templateData?.content?.matchAll(/\{([^{}\n]+?)\}/g) || []) {
+      const c0 = body.indexOf(":");
+      const key = (c0 === -1 ? body : body.slice(0, c0)).trim();
+      if (key in defaults) continue;
+      let value = templateContext?.[key] || "";
+      if (c0 !== -1) {
+        const first = body.slice(c0 + 1).split("|")[0].trim();
+        const cc = first.indexOf(":");
+        value = cc === -1 ? first : first.slice(cc + 1).trim();
+      }
+      defaults[key] = value;
+    }
+    setTemplateValues(defaults);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [templateData?.content]);
+
+  const templateFieldList = useMemo(() => {
+    const seen = new Set<string>();
+    const fields: Array<{ key: string; options?: Array<{ value: string; label: string }> }> = [];
+    for (const [, body] of templateContent.matchAll(/\{([^{}\n]+?)\}/g)) {
+      // Split the field name from its options at the FIRST colon only —
+      // option values may themselves contain colons.
+      const c0 = body.indexOf(":");
+      const key = (c0 === -1 ? body : body.slice(0, c0)).trim();
+      const rawOpts = c0 === -1 ? "" : body.slice(c0 + 1);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // Dropdown options are "Name:Value" pairs — the name renders in the
+      // dropdown, the value fills the prompt. Plain options are their own
+      // value (backward compatible).
+      const options = rawOpts
+        ? rawOpts
+            .split("|")
+            .map((o) => o.trim())
+            .filter(Boolean)
+            .map((opt) => {
+              const c = opt.indexOf(":");
+              if (c === -1) return { value: opt, label: opt };
+              return { label: opt.slice(0, c).trim(), value: opt.slice(c + 1).trim() };
+            })
+        : undefined;
+      fields.push({ key, options });
+    }
+    return fields;
+  }, [templateContent]);
+
+  // The template with every placeholder filled — the prompt that will be
+  // generated as-is (used to pre-fill the optional prompt override box).
+  const renderedTemplate = useMemo(() => {
+    if (templateName === "none" || !templateContent) return "";
+    let out = templateContent;
+    for (const { key, options } of templateFieldList) {
+      const value = templateValues[key] || options?.[0]?.value || "";
+      out = out.split(`{${key}}`).join(value);
+    }
+    return out;
+  }, [templateName, templateContent, templateFieldList, templateValues]);
+
+  // Prompt override is opt-in on template flows: off = the template (or the
+  // built-in) renders as-is; on = the rendered prompt lands in the textarea
+  // for the user to tweak before submitting.
+  const [promptOverrideOn, setPromptOverrideOn] = useState(false);
+  useEffect(() => {
+    if (isOpen) setPromptOverrideOn(false);
+  }, [isOpen]);
+  useEffect(() => {
+    if (type !== "image" || !sheetTemplateKind || !promptOverrideOn) return;
+    setPromptOverride(renderedTemplate || defaultPromptOverride || "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promptOverrideOn, renderedTemplate]);
 
   // Common State
   const [force, setForce] = useState(false);
@@ -121,6 +218,9 @@ export function GenerationDialog({
   const [soundfxWorkflow, setSoundfxWorkflow] = useState<string>("mmaudio");
   const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [geminiThinking, setGeminiThinking] = useState(DEFAULT_GEMINI_THINKING);
+
+  // Sticky generation seed (video/soundfx/music; image uses imgOpts.seed)
+  const [seed, setSeed] = useState<number | "">("");
 
   const [promptOverride, setPromptOverride] = useState(defaultPromptOverride);
   const [soundfxPrompt, setSoundfxPrompt] = useState(defaultSoundFXPrompt);
@@ -151,15 +251,17 @@ export function GenerationDialog({
       setPromptOverride(defaultUseOverride && isThenImage ? DEFAULT_THEN_PROMPT : (defaultPromptOverride || ""));
       setSoundfxPrompt(defaultSoundFXPrompt || "");
       setMusicPrompt(defaultMusicPrompt || "");
+      // Pre-fill the item's sticky seed (null = auto)
+      setSeed(typeof defaultSeed === "number" ? defaultSeed : "");
 
-      if (type === "image" && withReferenceStyle) {
+      if (type === "image" && sheetTemplateKind) {
         let saved = "none";
         try {
-          saved = localStorage.getItem(styleKey) || "none";
+          saved = localStorage.getItem(templateKey) || "none";
         } catch {
           // localStorage unavailable — fall back to the default
         }
-        setStyleName(saved);
+        setTemplateName(saved);
       }
 
       if (type === "music") {
@@ -241,7 +343,8 @@ export function GenerationDialog({
         );
       }
     }
-  }, [isOpen, type, projectId, globalConfig]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, type, projectId, globalConfig, defaultSeed]);
 
   if (!isOpen) return null;
 
@@ -254,16 +357,42 @@ export function GenerationDialog({
       : mode === "geminiweb";
     const geminiModelValue = type === "image" ? imgOpts.value.geminiModel : geminiModel;
     const geminiThinkingValue = type === "image" ? imgOpts.value.geminiThinking : geminiThinking;
-    const styleText = withReferenceStyle
-      ? styleOptions.find((s) => s.name === styleName)?.style
+    // An UN-edited override is the sheet's own prompt echoed back — suppress
+    // it so a selected system template can render (prompt_override would
+    // otherwise always win over the template in the processor).
+    const overrideEdited = promptOverride.trim() !== "" && promptOverride !== defaultPromptOverride;
+    const usingTemplate = !!sheetTemplateKind && templateName !== "none";
+    const filledValues = usingTemplate
+      ? Object.fromEntries(
+          templateFieldList
+            .map(({ key }) => {
+              const v = templateValues[key] ?? templateContext?.[key] ?? "";
+              // "None" selections submit an empty value — the server strips
+              // the placeholder from the rendered prompt.
+              return [key, v === "__none__" ? "" : v];
+            })
+        )
       : undefined;
+
+    // Per-type comfyui seed (empty string = auto/sticky server-side)
+    const resolvedSeed = type === "image"
+      ? imageReq?.seed
+      : type === "video"
+        ? (mode === "comfyui" && seed !== "" ? seed : undefined)
+        : type === "music"
+          ? (musicMode === "comfyui" && seed !== "" ? seed : undefined)
+          : (seed !== "" ? seed : undefined); // soundfx is always comfyui
 
     onSubmit({
       force,
       mode: type === "image" ? imageReq!.mode : mode,
       workflow: type === "image" ? imageReq!.workflow : workflow,
-      seed: imageReq?.seed,
-      promptOverride: (type === "image" || useOverride) ? (promptOverride || undefined) : undefined,
+      seed: resolvedSeed,
+      promptOverride: type === "image"
+        ? (sheetTemplateKind
+            ? (promptOverrideOn && promptOverride.trim() ? promptOverride : undefined)
+            : ((overrideEdited || useOverride) ? (promptOverride || undefined) : undefined))
+        : (useOverride ? (promptOverride || undefined) : undefined),
       appendImagePrompt: type === "video" ? appendImagePrompt : undefined,
       generateSoundFX: type === "video" ? generateSoundFX : undefined,
       noMusic: type === "video" ? noMusic : undefined,
@@ -272,12 +401,14 @@ export function GenerationDialog({
       gemini_mode: isGeminiweb ? `${geminiModelValue}|${geminiThinkingValue}` : undefined,
       gemini_model: isGeminiweb ? geminiModelValue : undefined,
       gemini_thinking: isGeminiweb ? geminiThinkingValue : undefined,
+      flow_model: type === "image" ? imageReq?.flow_model : undefined,
       soundfxWorkflow: (type === "soundfx" || generateSoundFX) ? soundfxWorkflow : undefined,
       soundfxPrompt: (type === "soundfx" || generateSoundFX) ? (soundfxPrompt || undefined) : undefined,
       musicMode: type === "music" ? musicMode : undefined,
       musicWorkflow: type === "music" && musicMode === "comfyui" ? musicWorkflow : undefined,
       musicPrompt: type === "music" ? (musicPrompt || undefined) : undefined,
-      backgroundStyle: styleText || undefined,
+      template: usingTemplate ? templateName : undefined,
+      templateValues: usingTemplate ? filledValues : undefined,
     });
   };
 
@@ -318,38 +449,87 @@ export function GenerationDialog({
                 onSeedChange={imgOpts.changeSeed}
                 onSelectGeminiModel={imgOpts.selectGeminiModel}
                 onSelectGeminiThinking={imgOpts.selectGeminiThinking}
+                onSelectFlowModel={imgOpts.selectFlowModel}
               />
 
-              {withReferenceStyle && (
-                <div className="space-y-1">
+              {extraImageContent}
+
+              {showTemplates && (
+                <div className="space-y-2">
                   <label className="block text-xs font-medium text-muted-foreground">
-                    {styleLabel}
+                    Sheet Template
                   </label>
                   <Select
-                    value={styleName}
+                    value={templateName}
                     onValueChange={(val) => {
-                      setStyleName(val);
+                      setTemplateName(val);
                       try {
-                        localStorage.setItem(styleKey, val);
+                        localStorage.setItem(templateKey, val);
                       } catch {
                         // persistence is best-effort
                       }
                     }}
                   >
                     <SelectTrigger className="w-full h-8 text-xs">
-                      <SelectValue placeholder="None (story default)" />
+                      <SelectValue placeholder="Built-in (project default)" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">None (story default)</SelectItem>
-                      {styleOptions.map((s) => (
-                        <SelectItem key={s.name} value={s.name}>
-                          {s.name}
+                      <SelectItem value="none">Built-in (project default)</SelectItem>
+                      {templateOptions.map((t) => (
+                        <SelectItem key={t.name} value={t.name}>
+                          {t.name}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  {templateName !== "none" && templateFieldList.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      {templateFieldList.map(({ key, options }) => (
+                        <div key={key} className="flex items-center gap-2">
+                          <span className="text-[10px] text-muted-foreground w-20 shrink-0 truncate" title={key}>
+                            {key}
+                          </span>
+                          {options ? (
+                            <Select
+                              value={templateValues[key] || "__none__"}
+                              onValueChange={(val) => setTemplateValues((prev) => ({ ...prev, [key]: val === "__none__" ? "" : val }))}
+                            >
+                              <SelectTrigger className="w-full h-7 text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="__none__">None (no style)</SelectItem>
+                                {options.map(({ value, label }) => (
+                                  <SelectItem key={value} value={value}>
+                                    {label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          ) : (
+                            <input
+                              className="w-full h-7 text-xs px-2 border border-border rounded-md bg-transparent"
+                              value={templateValues[key] || templateContext?.[key] || ""}
+                              onChange={(e) => setTemplateValues((prev) => ({ ...prev, [key]: e.target.value }))}
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {templateName !== "none" && templateContent && (
+                    <details className="text-[10px] text-muted-foreground">
+                      <summary className="cursor-pointer">Rendered prompt preview</summary>
+                      <p className="mt-1 whitespace-pre-wrap border border-border rounded-md p-2 max-h-32 overflow-y-auto">
+                        {templateContent.replace(/\{([^{}\n]+?)\}/g, (_, body) => {
+                          const key = body.split(":")[0].trim();
+                          return templateValues[key] || templateContext?.[key] || `{${key}}`;
+                        })}
+                      </p>
+                    </details>
+                  )}
                   <p className="text-[10px] text-muted-foreground italic">
-                    Appended to the end of the generation prompt for this image.
+                    Replaces the built-in sheet prompt. Edit templates on the Assets page (System Templates).
                   </p>
                 </div>
               )}
@@ -383,19 +563,45 @@ export function GenerationDialog({
 
                   {(!isFLFI2V || !isThenImage || useOverride) && (
                     <div>
-                      <label className="block text-xs font-medium text-muted-foreground mb-1">
-                        Prompt Override
-                      </label>
-                      <Textarea
-                        value={promptOverride}
-                        onChange={(e) => setPromptOverride(e.target.value)}
-                        rows={4}
-                        placeholder="Leave blank to use saved prompt…"
-                        className="text-xs resize-y"
-                      />
-                      <p className="text-[10px] text-muted-foreground mt-1">
-                        Edits here are one-time only — they won&apos;t change the saved prompt.
-                      </p>
+                      {sheetTemplateKind && (
+                        <div className="flex items-center gap-2 mb-1">
+                          <input
+                            type="checkbox"
+                            id="prompt-override-toggle"
+                            checked={promptOverrideOn}
+                            onChange={(e) => {
+                              const on = e.target.checked;
+                              setPromptOverrideOn(on);
+                              if (on) setPromptOverride(renderedTemplate || defaultPromptOverride || "");
+                              else setPromptOverride("");
+                            }}
+                            className="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer accent-primary"
+                          />
+                          <label htmlFor="prompt-override-toggle" className="text-sm">
+                            Prompt override
+                          </label>
+                          <span className="text-[10px] text-muted-foreground">
+                            (off = use the selected template as-is)
+                          </span>
+                        </div>
+                      )}
+                      {(!sheetTemplateKind || promptOverrideOn) && (
+                        <div>
+                          <label className="block text-xs font-medium text-muted-foreground mb-1">
+                            Prompt Override
+                          </label>
+                          <Textarea
+                            value={promptOverride}
+                            onChange={(e) => setPromptOverride(e.target.value)}
+                            rows={4}
+                            placeholder="Leave blank to use saved prompt…"
+                            className="text-xs resize-y"
+                          />
+                          <p className="text-[10px] text-muted-foreground mt-1">
+                            Edits here are one-time only — they won&apos;t change the saved prompt.
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -504,6 +710,15 @@ export function GenerationDialog({
                     </SelectContent>
                   </Select>
                 </div>
+              )}
+
+              {mode === "comfyui" && (
+                <SeedInput
+                  label="Video Seed"
+                  value={seed}
+                  onChange={setSeed}
+                  hint="Random on first generation, then reused for this shot. Empty = auto."
+                />
               )}
 
               <div className="space-y-2 mt-4 border-t pt-4">
@@ -694,31 +909,42 @@ export function GenerationDialog({
               </Select>
 
               {musicMode === "comfyui" && (
-                <div className="mt-3">
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">
-                    Music Workflow
-                  </label>
-                  <Select
-                    value={musicWorkflow}
-                    onValueChange={(val) => {
-                      setMusicWorkflow(val);
-                      saveGenPref("music_workflow", projectId, val);
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select Music Workflow" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {globalConfig?.available_music_workflows?.map((wf) => (
-                        <SelectItem key={wf} value={wf}>
-                          {wf.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase())}
-                        </SelectItem>
-                      )) || (
-                        <SelectItem value="default">Default</SelectItem>
-                      )}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <>
+                  <div className="mt-3">
+                    <label className="block text-xs font-medium text-muted-foreground mb-1">
+                      Music Workflow
+                    </label>
+                    <Select
+                      value={musicWorkflow}
+                      onValueChange={(val) => {
+                        setMusicWorkflow(val);
+                        saveGenPref("music_workflow", projectId, val);
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select Music Workflow" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {globalConfig?.available_music_workflows?.map((wf) => (
+                          <SelectItem key={wf} value={wf}>
+                            {wf.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase())}
+                          </SelectItem>
+                        )) || (
+                          <SelectItem value="default">Default</SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="mt-3">
+                    <SeedInput
+                      label="Music Seed"
+                      value={seed}
+                      onChange={setSeed}
+                      hint="Random on first generation, then reused. Empty = auto."
+                    />
+                  </div>
+                </>
               )}
 
               <div className="mt-4">
@@ -734,7 +960,7 @@ export function GenerationDialog({
                 />
                 <p className="text-[10px] text-muted-foreground mt-1">
                   {musicMode === "geminiweb"
-                    ? 'Sent to Gemini Web as "Create a music: <prompt>".'
+                    ? 'Sent to Gemini Web as "<duration> seconds of <prompt>".'
                     : "Leave blank to use the saved music prompt from the shot."}
                 </p>
               </div>
@@ -766,7 +992,16 @@ export function GenerationDialog({
                   )}
                 </SelectContent>
               </Select>
-              
+
+              <div className="mt-3">
+                <SeedInput
+                  label="Sound FX Seed"
+                  value={seed}
+                  onChange={setSeed}
+                  hint="Random on first generation, then reused for this shot. Empty = auto."
+                />
+              </div>
+
               <div className="mt-4">
                 <label className="block text-xs font-medium text-muted-foreground mb-1">
                   Sound FX Prompt

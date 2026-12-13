@@ -886,10 +886,34 @@ export default function ProjectEditPage() {
                       character={character}
                       characterIndex={idx}
                       projectId={projectId}
+                      scenes={story.scenes}
                       onUpdate={() => {
                         queryClient.invalidateQueries({ queryKey: ["project", projectId] });
                         queryClient.invalidateQueries({ queryKey: ["shots", projectId] });
                         queryClient.invalidateQueries({ queryKey: ["shot-refs", projectId] });
+                      }}
+                      onCharacterChange={(nextCharacter) => {
+                        const newCharacters = [...(story.characters || [])];
+                        newCharacters[idx] = nextCharacter;
+                        setStory({ ...story, characters: newCharacters });
+                        setHasChanges(true);
+                      }}
+                      onSaveCharacter={async (nextCharacter) => {
+                        const newCharacters = [...(story.characters || [])];
+                        newCharacters[idx] = nextCharacter;
+                        const updatedStory = { ...story, characters: newCharacters };
+                        setStory(updatedStory);
+                        try {
+                          await updateStoryMutation.mutateAsync(updatedStory);
+                          setHasChanges(false);
+                          queryClient.invalidateQueries({ queryKey: ["project", projectId] });
+                          queryClient.invalidateQueries({ queryKey: ["shots", projectId] });
+                          queryClient.invalidateQueries({ queryKey: ["shot-refs", projectId] });
+                        } catch (error) {
+                          console.error("Failed to save character:", error);
+                          toast.error("Failed to save character. Please try again.");
+                          throw error;
+                        }
                       }}
                       onPromptChange={(promptKey, newPrompt) => {
                         const newCharacters = [...(story.characters || [])];

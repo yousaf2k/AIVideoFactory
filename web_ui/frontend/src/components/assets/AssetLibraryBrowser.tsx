@@ -98,7 +98,7 @@ export default function AssetLibraryBrowser() {
 
   useEffect(() => {
     const saved = libraryReady && localStorage.getItem('assets_last_cat');
-    if (saved && /^[ivam]($|\/)/.test(saved)) setCurrentCat(saved);
+    if (saved && /^[ivamgt]($|\/)/.test(saved)) setCurrentCat(saved);
   }, [libraryReady]);
 
   useEffect(() => {

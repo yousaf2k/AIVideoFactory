@@ -100,19 +100,33 @@ def _props_merge_compatible(name_a, name_b):
     return not (larger - smaller) & {w for w in _PROP_MATERIAL_WORDS}
 
 
+# <Prop> sections of a singularity video prompt. Most models number the tags
+# following the <Subject N> convention (<Prop 1>, <Prop 2>, …); the template's
+# unnumbered <Prop> and the legacy combined <Prop or VFX> are equally valid.
+# retention_analysis lines ("<Prop 1> (Shot 1): …") don't match — the ">" is
+# not directly followed by the colon there.
+_PROP_TAG_RE = re.compile(r"<Prop(?:\s+\d+)?>:\s*([^\n<]+)")
+_PROP_OR_VFX_TAG_RE = re.compile(r"<Prop or VFX>:\s*([^\n<]+)")
+# The capture stops at the next "<", so trailing slot references are left
+# dangling on the description ("…; cite " from "; cite <Picture 4>",
+# "… appearance inherited from " from "inherited from <Picture 3>") — strip them.
+_PROP_SLOT_SUFFIX_RE = re.compile(
+    r"[;,]?\s*(?:[\w\s]*?inheri\w+\s+from|cite[sd]?|referen\w+)\s*$", re.I)
+
+
 def _prop_section_texts(video_prompt):
-    """Cleaned texts of all <Prop> / legacy <Prop or VFX> sections of a video
-    prompt (inheritance suffixes stripped, no filtering). Used both to derive
-    prop candidates and to fill missing prompts on planner-named props."""
-    sections = re.findall(r"<Prop>:\s*([^\n<]+)", video_prompt or "")
-    sections += re.findall(r"<Prop or VFX>:\s*([^\n<]+)", video_prompt or "")
+    """Cleaned texts of all <Prop N>/<Prop> / legacy <Prop or VFX> sections of
+    a video prompt (citation and inheritance suffixes stripped, no filtering).
+    Used both to derive prop candidates and to fill missing prompts on
+    planner-named props."""
+    sections = _PROP_TAG_RE.findall(video_prompt or "")
+    sections += _PROP_OR_VFX_TAG_RE.findall(video_prompt or "")
     out = []
     for raw in sections:
         desc = raw.strip()
         if not desc:
             continue
-        # Drop slot-inheritance suffixes ("appearance inherited from <Picture 3>")
-        desc = re.sub(r"[;,]?\s*[\w\s]*inherited from <[^>]*>\s*$", "", desc, flags=re.I).strip(" ;,.")
+        desc = _PROP_SLOT_SUFFIX_RE.sub("", desc).strip(" ;,.")
         if desc:
             out.append(desc)
     return out
@@ -124,11 +138,11 @@ def _prop_candidates_from_video_prompt(video_prompt):
 
     The planner sometimes defines props only here (leaving shot['props']
     empty), which leaves the <Picture N> slot the section inherits from
-    without an attached reference. Two tags exist in the format: <Prop> for
-    tangible reference-attached objects, <VFX> for effects (never harvested).
-    The legacy combined <Prop or VFX> tag is still parsed but filtered
-    heuristically — VFX-only descriptions (glows, mists, light rays) and
-    quantity-led ambient effects are skipped.
+    without an attached reference. Numbered (<Prop 1>…) and unnumbered <Prop>
+    tags are both parsed; <VFX> sections are never harvested. The legacy
+    combined <Prop or VFX> tag is still parsed but filtered heuristically —
+    VFX-only descriptions (glows, mists, light rays) and quantity-led ambient
+    effects are skipped.
     """
     out = []
     seen_names = set()
@@ -429,6 +443,7 @@ class ProjectManager:
         # (only for characters that actually have a usable reference image)
         display_names = {}
         refs_by_name = {}
+        variant_refs_by_name = {}
         for char in characters:
             name = (char.get('name') or '').strip()
             if not name:
@@ -439,9 +454,40 @@ class ProjectManager:
                 asset_ref = self._project_media_asset_ref(project_id, self.relativize_path(ref_path))
                 if asset_ref:
                     refs_by_name[name.lower()] = asset_ref
+            variant_entries = []
+            for v in char.get('variants') or []:
+                if not isinstance(v, dict):
+                    continue
+                v_name = (v.get('name') or '').strip()
+                v_path = v.get('reference_image_path')
+                if not v_name or not v_path:
+                    continue
+                asset_ref = self._project_media_asset_ref(project_id, self.relativize_path(v_path))
+                if asset_ref:
+                    variant_entries.append((v_name, set(v.get('scenes') or []), asset_ref))
+            if variant_entries:
+                variant_refs_by_name[name.lower()] = variant_entries
         if not display_names and not attach_backgrounds:
             return 0
         cast_names = list(display_names.values())
+
+        def pick_variant_ref(display, shot):
+            """Mirror of sync_shot_video_refs' variant pick: per-shot manual
+            override wins, then the variant whose scene list contains this
+            shot's scene, else None (caller falls back to the base sheet)."""
+            lower = display.lower()
+            overrides = shot.get('character_variants') or {}
+            wanted = overrides.get(display)
+            for v_name, _scenes, ref in (variant_refs_by_name.get(lower) or []):
+                if wanted and v_name == wanted:
+                    return ref
+            if wanted:
+                return None
+            scene_id = shot.get('scene_id')
+            for v_name, v_scenes, ref in (variant_refs_by_name.get(lower) or []):
+                if scene_id is not None and scene_id in v_scenes:
+                    return ref
+            return None
 
         # Owning-scene background refs (i2v only) — keyed str(scene_id)
         bg_ref = {}
@@ -488,7 +534,7 @@ class ProjectManager:
                 prompt_matched = [] if explicit else matched
                 matched_refs = []
                 for display in matched:
-                    ref = refs_by_name.get(display.lower())
+                    ref = pick_variant_ref(display, shot) or refs_by_name.get(display.lower())
                     if ref and ref not in matched_refs:
                         matched_refs.append(ref)
 
@@ -572,6 +618,7 @@ class ProjectManager:
         scenes = story.get('scenes') or []
 
         char_ref = {}
+        char_variant_refs = {}
         char_names = set()
         for char in characters:
             name = (char.get('name') or '').strip()
@@ -583,6 +630,37 @@ class ProjectManager:
                 ref = self._project_media_asset_ref(project_id, self.relativize_path(path))
                 if ref:
                     char_ref[name] = ref
+            # Alternate sheets (outfits, weapon states): kept per variant so the
+            # per-shot pick can swap the base sheet without adding a slot
+            variant_entries = []
+            for v in char.get('variants') or []:
+                if not isinstance(v, dict):
+                    continue
+                v_name = (v.get('name') or '').strip()
+                v_path = v.get('reference_image_path')
+                if not v_name or not v_path:
+                    continue
+                v_ref = self._project_media_asset_ref(project_id, self.relativize_path(v_path))
+                if v_ref:
+                    variant_entries.append((v_name, set(v.get('scenes') or []), v_ref))
+            if variant_entries:
+                char_variant_refs[name] = variant_entries
+
+        def pick_character_ref(display, shot):
+            """Resolve one shot character to its sheet ref: a manual per-shot
+            override (shot['character_variants']) wins, then the variant whose
+            scene list contains this shot's scene, then the base sheet."""
+            overrides = shot.get('character_variants') or {}
+            wanted = overrides.get(display)
+            for v_name, _scenes, v_ref in (char_variant_refs.get(display) or []):
+                if wanted and v_name == wanted:
+                    return v_ref
+            if not wanted:
+                scene_id = shot.get('scene_id')
+                for v_name, v_scenes, v_ref in (char_variant_refs.get(display) or []):
+                    if scene_id is not None and scene_id in v_scenes:
+                        return v_ref
+            return char_ref.get(display)
 
         prop_ref = {}
         prop_names = set()
@@ -632,7 +710,7 @@ class ProjectManager:
                     display = resolve_character_name(name, char_names) if name else None
                     if display:
                         resolved_characters.append(display)
-                        ref = char_ref.get(display)
+                        ref = pick_character_ref(display, shot)
                         if ref and ref not in refs:
                             refs.append(ref)
                 if resolved_characters and shot.get('characters'):
@@ -657,7 +735,7 @@ class ProjectManager:
                             shot['characters'] = prompt_matched
                             names_changed = True
                             for display in prompt_matched:
-                                ref = char_ref.get(display)
+                                ref = pick_character_ref(display, shot)
                                 if ref and ref not in refs:
                                     refs.append(ref)
 
@@ -1183,6 +1261,12 @@ class ProjectManager:
                 'music_prompt': shot.get('music_prompt'),
                 'music_generated': shot.get('music_generated', False),
                 'music_path': shot.get('music_path'),
+                # Sticky generation seeds — must survive replans or regenerations
+                # stop being reproducible
+                'image_seed': shot.get('image_seed'),
+                'video_seed': shot.get('video_seed'),
+                'soundfx_seed': shot.get('soundfx_seed'),
+                'music_seed': shot.get('music_seed'),
                 'scene_id': shot.get('scene_id', 0),
                 'batch_number': shot.get('batch_number', idx),
                 'reference_asset_ids': shot.get('reference_asset_ids', []),

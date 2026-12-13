@@ -5,6 +5,14 @@
       "style": "Studio Ghibli Style, hand-painted anime background art, soft watercolor palette, whimsical detailed landscapes"
     },
     {
+      "name": "Anime",
+      "style": "modern theatrical anime style, crisp clean line art, cel-shaded characters, richly detailed painted backgrounds, dramatic expressive lighting"
+    },
+    {
+      "name": "Cinematic Anime Illustration",
+      "style": "cinematic anime illustration, dramatic film-style lighting and composition, detailed line art with cel shading, painterly rendering, rich cinematic color grading"
+    },
+    {
       "name": "Cinematic Documentary",
       "style": "ultra cinematic documentary with dramatic reenactments"
     },

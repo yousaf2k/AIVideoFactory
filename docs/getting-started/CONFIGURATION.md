@@ -237,6 +237,17 @@ TTS_METHOD = "local"
 - `comfyui`: ComfyUI TTS workflow
 - `elevenlabs`: ElevenLabs API (requires API key)
 
+**TTS Workflows (`workflow/voice/`):** With `TTS_METHOD = "comfyui"`, TTS
+workflows are auto-discovered from `workflow/voice/*.json` (like sound FX and
+music workflows). Tag the text input node `[tts_text]` and the save node
+`[audio_out]` in ComfyUI; without tags the loader falls back to heuristics
+(a node with a string `text` input, and `SaveAudio*`/`PreviewAudio*` for the
+output). A `[seed]` tag (or any node with a `seed` input) enables sticky
+TTS seeds — for Drama3 the seed picks the voice, so a stable seed reproduces
+the same voice. Pick the workflow via `TTS_WORKFLOW` (or the Configuration
+page's "TTS Workflow" dropdown shown for the ComfyUI method); `default`
+follows the first discovered workflow. Example: `drama3_text_to_speech`.
+
 ### 8. ElevenLabs Configuration```python
 # Get your API key from: https://elevenlabs.io/app/settings/api-keys
 ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")

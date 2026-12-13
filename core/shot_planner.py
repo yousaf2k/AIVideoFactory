@@ -160,20 +160,25 @@ SUB_SHOT_INSTRUCTION = (
 
 
 def extract_scene_durations(scenes):
-    """Collect (scene_idx, seconds) for scenes that carry a duration field.
+    """Collect (scene_id, seconds) for scenes that carry a duration field.
 
     Supports both scene_length and scene_duration spellings; scenes without a
     positive duration are skipped (the planner leaves their shot count free).
+    Uses each scene's explicit scene_id when present so single-scene or subset
+    planning keeps its real scene index.
     """
     budgets = []
     for i, scene in enumerate(scenes):
+        if not isinstance(scene, dict):
+            continue
         scene_len = scene.get("scene_length") or scene.get("scene_duration", 0)
         try:
             scene_len = float(scene_len or 0)
         except (TypeError, ValueError):
             scene_len = 0
         if scene_len > 0:
-            budgets.append((i, scene_len))
+            sid = scene.get("scene_id")
+            budgets.append((i if sid is None else sid, scene_len))
     return budgets
 
 
@@ -254,6 +259,23 @@ def build_characters_block(characters):
         voice = character_voice(char)
         if voice:
             entry += f"\n  voice: {voice}"
+        personality = (char.get('personality') or '').strip()
+        if personality:
+            entry += f"\n  personality: {personality}"
+        # Alternate looks (outfits, weapon states): tell the planner which
+        # scenes each applies to so shot descriptions match the reference
+        # sheet that gets attached there
+        for v in char.get('variants') or []:
+            if not isinstance(v, dict):
+                continue
+            v_name = (v.get('name') or '').strip()
+            v_desc = (v.get('image_prompt') or '').strip()
+            if not v_name:
+                continue
+            v_scenes = v.get('scenes') or []
+            scene_note = f" (scenes {', '.join(str(s) for s in v_scenes)})" if v_scenes else ""
+            look = f": {v_desc}" if v_desc else ""
+            entry += f"\n  variant '{v_name}'{scene_note}{look}"
         entries.append(entry)
     if not entries:
         return ""
@@ -266,6 +288,178 @@ def build_characters_block(characters):
         "appear):\n"
         + "\n".join(entries) + "\n\n"
     )
+
+
+def build_props_block(props):
+    """Prompt block describing the story's recurring props for shot planning.
+
+    Shot prompts (especially r2v/t2v) reference recurring props by exact name
+    so reference sheets attach reliably and prop appearance stays consistent
+    across clips. Returns '' when the input carries no props.
+    """
+    entries = []
+    for prop in props or []:
+        if not isinstance(prop, dict):
+            continue
+        name = (prop.get('name') or '').strip()
+        if not name:
+            continue
+        desc = (prop.get('description') or '').strip()
+        img_prompt = (prop.get('image_prompt') or '').strip()
+        if img_prompt and img_prompt.lower() not in desc.lower():
+            desc = f"{desc} — {img_prompt}" if desc else img_prompt
+        entry = f"- {name}: {desc}" if desc else f"- {name}"
+        entries.append(entry)
+    if not entries:
+        return ""
+    return (
+        "STORY PROPS — refer to recurring props by these exact names in each "
+        "shot's 'props' list and keep their appearance consistent across shots:\n"
+        + "\n".join(entries) + "\n\n"
+    )
+
+
+def _scene_outline_entry(scene, is_target=False, include_dialogue=False):
+    """Format one scene concisely for the read-only FULL SCENE OUTLINE."""
+    sid = scene.get("scene_id")
+    header = f"Scene {sid}"
+    scene_name = str(scene.get("scene_name") or "").strip()
+    if scene_name:
+        header += f" ({scene_name})"
+    dur = scene.get("scene_length") or scene.get("scene_duration")
+    try:
+        dur_val = float(dur) if dur is not None else 0
+    except (TypeError, ValueError):
+        dur_val = 0
+    if dur_val > 0:
+        header += f" [~{dur_val:g}s]"
+    header += " [TARGET — GENERATE SHOTS FOR THIS SCENE]" if is_target else " [context only]"
+
+    parts = []
+    for key, label in (
+        ("location", "Location"),
+        ("characters", "Characters"),
+        ("action", "Action"),
+        ("emotion", "Emotion"),
+        ("narration", "Narration"),
+    ):
+        val = scene.get(key)
+        if isinstance(val, list):
+            val = ", ".join(str(v).strip() for v in val if str(v).strip())
+        else:
+            val = str(val or "").strip()
+        if val:
+            parts.append(f"  {label}: {val}")
+
+    if include_dialogue and not is_target:
+        lines = scene_dialogue(scene)
+        if lines:
+            formatted = "; ".join(
+                f"{e.get('speaker', 'Speaker')}: \"{e.get('line', '')}\""
+                for e in lines
+            )
+            parts.append(f"  Dialogue (other scene, do NOT speak in target): {formatted}")
+
+    return "\n".join([f"- {header}"] + parts)
+
+
+def build_story_context_block(story, all_scenes=None, target_scene_ids=None,
+                              include_master_script=True):
+    """Build a read-only whole-story context block for shot planning prompts.
+
+    Ensures every shot-planning LLM call — batched, single-batch, or single-scene
+    replan — sees the overarching story: title, visual style, synopsis, total
+    duration, aspect ratio, master script, and (when planning a subset of the
+    story's scenes) a complete scene-by-scene outline marking which scene(s)
+    belong to the current batch.
+
+    Returns '' when neither story metadata nor a multi-scene subset outline is
+    available (e.g. a bare single-scene list with no story wrapper).
+    """
+    story_dict = story if isinstance(story, dict) else {}
+    if all_scenes is not None:
+        scenes = [s for s in all_scenes if isinstance(s, dict)]
+    elif isinstance(story_dict.get("scenes"), list):
+        scenes = [s for s in story_dict["scenes"] if isinstance(s, dict)]
+    else:
+        scenes = []
+
+    meta_lines = []
+    title = str(story_dict.get("title") or "").strip()
+    if title:
+        meta_lines.append(f"Title: {title}")
+    style = str(story_dict.get("style") or "").strip()
+    if style:
+        meta_lines.append(f"Visual Style: {style}")
+    description = str(story_dict.get("description") or "").strip()
+    if description:
+        meta_lines.append(f"Synopsis: {description}")
+    total_duration = story_dict.get("total_duration")
+    try:
+        total_dur_val = float(total_duration) if total_duration is not None else 0
+    except (TypeError, ValueError):
+        total_dur_val = 0
+    if total_dur_val > 0:
+        meta_lines.append(f"Total Video Duration: ~{total_dur_val:g}s")
+    aspect_ratio = str(story_dict.get("aspect_ratio") or "").strip()
+    if aspect_ratio:
+        meta_lines.append(f"Aspect Ratio: {aspect_ratio}")
+
+    master_script = (
+        str(story_dict.get("master_script") or "").strip()
+        if include_master_script else ""
+    )
+
+    target_set = (
+        {str(sid) for sid in target_scene_ids}
+        if target_scene_ids is not None else None
+    )
+    # Show the scene outline whenever this call is planning a strict subset of
+    # the story's scenes (batched planning or per-scene replan), so the model
+    # sees what precedes and follows the target scene(s) without duplicating
+    # the full scenes JSON in single-batch mode.
+    include_outline = (
+        len(scenes) > 1
+        and target_set is not None
+        and len(target_set) < len(scenes)
+    )
+
+    if not meta_lines and not master_script and not include_outline:
+        return ""
+
+    sections = [
+        "FULL STORY CONTEXT (REFERENCE ONLY — use this for visual, thematic, "
+        "and narrative continuity across the entire video; generate shots ONLY "
+        "for the TARGET SCENE(S) listed below):"
+    ]
+    if meta_lines:
+        sections.append("\n".join(meta_lines))
+
+    if master_script:
+        sections.append(
+            "MASTER SCRIPT (read-only full story script for tone and narrative "
+            "arc; when scenes carry scripted dialogue, speak ONLY the lines in "
+            "the TARGET SCENE(S)'s \"dialogue\" array — never copy lines from "
+            "other scenes):\n"
+            + master_script
+        )
+
+    if include_outline:
+        outline_lines = [
+            _scene_outline_entry(
+                s,
+                is_target=(str(s.get("scene_id")) in target_set),
+                include_dialogue=(not master_script),
+            )
+            for s in scenes
+        ]
+        sections.append(
+            f"FULL SCENE OUTLINE ({len(scenes)} scenes total — REFERENCE ONLY; "
+            "generate shots ONLY for scene(s) marked [TARGET]):\n"
+            + "\n".join(outline_lines)
+        )
+
+    return "\n\n".join(sections) + "\n\n"
 
 
 # Dialogue rules for batches whose scenes carry scripted lines. Without them
@@ -328,7 +522,7 @@ def _speaker_voices(script, characters):
 
 
 def _rewrite_scene_dialogue(scene, scene_shots, shots_director, max_shot_duration,
-                            prompt_kind, characters):
+                            prompt_kind, characters, story_context=""):
     """One LLM rewrite of a scene's shots so they speak every scripted line.
 
     Returns the rewritten shot list (possibly empty when the rewrite is
@@ -351,7 +545,10 @@ def _rewrite_scene_dialogue(scene, scene_shots, shots_director, max_shot_duratio
 {VIDEO_PROMPT_TIMING_INSTRUCTION}
 {DIALOGUE_INSTRUCTION}
 The shots below were planned for one scene of a film, but they do not speak all of the scene's scripted dialogue. Rewrite them so that EVERY scripted line is spoken.
-
+"""
+    if story_context:
+        prompt += f"\n{story_context.strip()}\n"
+    prompt += f"""
 SCENE:
 location: {scene.get('location')}
 characters: {scene.get('characters')}
@@ -434,7 +631,8 @@ def _match_scene_duration(original_shots, rewritten, max_shot_duration):
 
 
 def enforce_dialogue_coverage(shots, scenes_batch, shots_director="default",
-                              max_shot_duration=None, prompt_kind=None, characters=None):
+                              max_shot_duration=None, prompt_kind=None, characters=None,
+                              story_context=""):
     """Make sure every scripted dialogue line of a batch's scenes is spoken.
 
     Scenes carrying a ``dialogue`` list (movie screenplays) must have each
@@ -464,7 +662,8 @@ def enforce_dialogue_coverage(shots, scenes_batch, shots_director="default",
                     f"placed; rewriting its {len(in_scene)} shot(s) for the missing ones")
 
         rewritten = _rewrite_scene_dialogue(
-            scene, in_scene, shots_director, max_shot_duration, prompt_kind, characters)
+            scene, in_scene, shots_director, max_shot_duration, prompt_kind, characters,
+            story_context=story_context)
         for shot in rewritten:
             shot['scene_id'] = scene_id
         if rewritten:
@@ -605,18 +804,27 @@ def rebalance_speech_durations(shots, max_shot_duration=None):
     return changed
 
 
-def plan_shots_batch(scenes_batch, batch_num, total_batches, max_shots_instruction, shots_director, characters_block="", max_shot_duration=None, base_override=None, characters=None):
+def plan_shots_batch(scenes_batch, batch_num, total_batches, max_shots_instruction, shots_director,
+                     characters_block="", max_shot_duration=None, base_override=None, characters=None,
+                     props_block="", story_context_block="", rewrite_story_context=""):
     """Plan shots for a batch of scenes"""
     duration_instruction = get_shot_duration_instruction(max_shot_duration)
     # Create scene graph for this batch
     batch_graph = json.dumps(scenes_batch, ensure_ascii=False)
 
+    context_prefix = f"{story_context_block}{characters_block}{props_block}"
+    target_section = (
+        f"TARGET SCENES FOR THIS BATCH (generate shots ONLY for these {len(scenes_batch)} scene(s)):\n"
+        f"{batch_graph}\n"
+        if context_prefix else batch_graph
+    )
+
     # Build batch-specific instruction
     batch_instruction = f"""
 BATCH PROCESSING: This is batch {batch_num} of {total_batches}
-{characters_block}{max_shots_instruction}
+{max_shots_instruction}
 
-IMPORTANT: Generate ONLY shots for these {len(scenes_batch)} scenes in this batch.
+IMPORTANT: Generate ONLY shots for these {len(scenes_batch)} scenes in this batch (do not generate shots for reference-only scenes in the story context).
 {duration_instruction}
 {SUB_SHOT_INSTRUCTION}
 {VIDEO_PROMPT_TIMING_INSTRUCTION}
@@ -641,7 +849,7 @@ IMPORTANT: Generate ONLY shots for these {len(scenes_batch)} scenes in this batc
     last_error: Exception = None
     for attempt in (1, 2):
         try:
-            user_input = f"{batch_graph}{batch_instruction}"
+            user_input = f"{context_prefix}{target_section}{batch_instruction}"
             image_prompt = load_director_prompt("shots", user_input, shots_director,
                                                 base_override=base_override)
 
@@ -656,7 +864,7 @@ IMPORTANT: Generate ONLY shots for these {len(scenes_batch)} scenes in this batc
             shots = enforce_dialogue_coverage(
                 shots, scenes_batch, shots_director=shots_director,
                 max_shot_duration=max_shot_duration, prompt_kind=prompt_kind,
-                characters=characters)
+                characters=characters, story_context=rewrite_story_context)
             rebalance_speech_durations(shots, max_shot_duration)
             return shots
         except (FileNotFoundError, ValueError) as exc:
@@ -1267,18 +1475,21 @@ def extract_complete_objects(json_str):
 
 @log_director_call
 def plan_shots(scene_graph, max_shots=None, shots_director="default", shots_per_scene=None, max_shot_duration=None,
-               video_generation_type=None, r2v_mode=None):
+               video_generation_type=None, r2v_mode=None, target_scene_ids=None):
     """
     Plan cinematic shots for WAN 2.2 video generation.
 
     Args:
-        scene_graph: The scene graph JSON
+        scene_graph: The scene graph JSON (full story dict or list of scenes)
         max_shots: Maximum number of shots to create (optional)
         shots_director: Name of shots prompt director to use (default: "default")
                     Available: default, artistic
         shots_per_scene: Target number of shots per scene (optional)
         r2v_mode: Prompt mode for r2v projects — "singularity" (enhanced
                   full-reference format) or "standard". Ignored for i2v/t2v.
+        target_scene_ids: Optional list/set of scene_ids to plan shots for while
+                  keeping the rest of the story as read-only context (used by
+                  per-scene replanning).
 
     Returns:
         List of shot dictionaries with image_prompt, motion_prompt, and camera
@@ -1304,34 +1515,61 @@ def plan_shots(scene_graph, max_shots=None, shots_director="default", shots_per_
     # Calculate scene count
     parsed_graph = json.loads(scene_graph) if isinstance(scene_graph, str) else scene_graph
 
-    # Story cast descriptions, when the input carries them — injected into every
-    # batch so prompts name characters and shots get a 'characters' field
+    # Story cast & prop descriptions, when the input carries them — injected
+    # into every batch so prompts name characters/props consistently
     story_characters = (parsed_graph.get('characters') or []) if isinstance(parsed_graph, dict) else []
     characters_block = build_characters_block(story_characters)
+    story_props_list = (parsed_graph.get('props') or []) if isinstance(parsed_graph, dict) else []
+    props_block = build_props_block(story_props_list)
 
-    # Extract scenes list from story wrapper if necessary
+    # Extract full scenes list from story wrapper if necessary
     if isinstance(parsed_graph, dict) and "scenes" in parsed_graph:
-        scenes = parsed_graph["scenes"]
+        all_scenes = parsed_graph["scenes"]
     else:
-        scenes = parsed_graph
-        
+        all_scenes = parsed_graph
+
+    # Resolve target subset before normalizing scene_ids so legacy stories
+    # with non-0-based scene_ids still match by their stored id
+    if target_scene_ids is not None:
+        wanted = {str(sid) for sid in target_scene_ids}
+        target_indices = [
+            i for i, scene in enumerate(all_scenes)
+            if isinstance(scene, dict) and str(scene.get('scene_id', i)) in wanted
+        ]
+        if not target_indices:
+            raise ValueError(f"Target scene_id(s) {list(target_scene_ids)} not found in story")
+    else:
+        target_indices = None
+
     # Inject 0-based index into each scene so LLM knows which index to return
-    for i, scene in enumerate(scenes):
-        scene['scene_id'] = i
+    for i, scene in enumerate(all_scenes):
+        if isinstance(scene, dict):
+            scene['scene_id'] = i
 
     # Scene cast strings carry short names ("Chi She") while the story cast
-    # uses display names ("Chi She (Red Snake)") — canonicalize scenes to the
-    # story spelling so the scene text and the STORY CHARACTERS block agree
-    # and shot['characters'] comes back matching the cast (refs/voices then
-    # resolve without fuzzy matching)
+    # uses display names ("Chi She (Red Snake)") — canonicalize all scenes to
+    # the story spelling so the scene text, FULL SCENE OUTLINE and STORY
+    # CHARACTERS block agree and shot['characters'] comes back matching the cast
     if isinstance(parsed_graph, dict):
         story_cast = [c.get('name') for c in (parsed_graph.get('characters') or [])
                       if isinstance(c, dict) and (c.get('name') or '').strip()]
-        story_props = [p.get('name') for p in (parsed_graph.get('props') or [])
+        story_props = [p.get('name') for p in story_props_list
                        if isinstance(p, dict) and (p.get('name') or '').strip()]
-        for scene in scenes:
+        for scene in all_scenes:
             if isinstance(scene, dict):
                 canonicalize_scene_cast(scene, story_cast, story_props)
+
+    scenes = [all_scenes[i] for i in target_indices] if target_indices is not None else all_scenes
+
+    # Concise story header + props for dialogue-coverage rewrites (omits
+    # master_script and other scenes' dialogue so a rewrite never pulls in
+    # lines belonging to another scene)
+    rewrite_story_context = (
+        build_story_context_block(
+            parsed_graph, all_scenes=all_scenes, target_scene_ids=None,
+            include_master_script=False,
+        ) + props_block
+    )
 
     # r2v/t2v projects render from reference sheets — any include of the I2VA
     # base inside the director (named directors compose it themselves) is
@@ -1422,11 +1660,16 @@ IMPORTANT SHOT DISTRIBUTION:
             start_idx = batch_num * batch_size
             end_idx = min(start_idx + batch_size, scene_count)
             scenes_batch = scenes[start_idx:end_idx]
+            batch_scene_ids = [s.get('scene_id') for s in scenes_batch if isinstance(s, dict)]
+            batch_scene_id_set = set(batch_scene_ids)
+            batch_story_context = build_story_context_block(
+                parsed_graph, all_scenes=all_scenes, target_scene_ids=batch_scene_ids
+            )
 
             if has_scene_lengths:
                 # Duration budgets for the scenes in this batch only
                 batch_budgets = [(idx, scene_len) for idx, scene_len in scene_durations
-                                 if start_idx <= idx < end_idx]
+                                 if idx in batch_scene_id_set]
                 batch_plan_text, _ = build_scene_duration_plan(batch_budgets, max_shot_duration)
 
                 batch_instruction = f"""
@@ -1467,6 +1710,9 @@ CRITICAL SHOT REQUIREMENTS:
                 'total_batches': total_batches,
                 'max_shots_instruction': batch_instruction,
                 'characters_block': characters_block,
+                'props_block': props_block,
+                'story_context_block': batch_story_context,
+                'rewrite_story_context': rewrite_story_context,
                 'shots_director': shots_director,
                 'start_idx': start_idx,
                 'end_idx': end_idx
@@ -1495,7 +1741,10 @@ CRITICAL SHOT REQUIREMENTS:
                     characters_block=batch_data.get('characters_block', ""),
                     max_shot_duration=max_shot_duration,
                     base_override=base_override,
-                    characters=story_characters
+                    characters=story_characters,
+                    props_block=batch_data.get('props_block', ""),
+                    story_context_block=batch_data.get('story_context_block', ""),
+                    rewrite_story_context=batch_data.get('rewrite_story_context', "")
                 )
 
                 # Add batch number
@@ -1556,7 +1805,10 @@ CRITICAL SHOT REQUIREMENTS:
                     characters_block=batch_data.get('characters_block', ""),
                     max_shot_duration=max_shot_duration,
                     base_override=base_override,
-                    characters=story_characters
+                    characters=story_characters,
+                    props_block=batch_data.get('props_block', ""),
+                    story_context_block=batch_data.get('story_context_block', ""),
+                    rewrite_story_context=batch_data.get('rewrite_story_context', "")
                 )
 
                 # Add batch number and ensure scene_index is present
@@ -1588,8 +1840,25 @@ CRITICAL SHOT REQUIREMENTS:
 
         return all_shots
 
-    # Single batch processing (original logic)
-    user_input = f"{characters_block}{scene_graph_with_indices}{max_shots_instruction}{get_shot_duration_instruction(max_shot_duration)}{SUB_SHOT_INSTRUCTION}{VIDEO_PROMPT_TIMING_INSTRUCTION}{build_dialogue_instruction(scenes)}"
+    # Single batch processing (also handles per-scene replanning via target_scene_ids)
+    single_target_ids = [s.get('scene_id') for s in scenes if isinstance(s, dict)]
+    story_context_block = build_story_context_block(
+        parsed_graph, all_scenes=all_scenes, target_scene_ids=single_target_ids
+    )
+    context_prefix = f"{story_context_block}{characters_block}{props_block}"
+    target_section = (
+        f"TARGET SCENES (generate shots ONLY for these {len(scenes)} scene(s)):\n"
+        f"{scene_graph_with_indices}\n"
+        if story_context_block else scene_graph_with_indices
+    )
+    user_input = (
+        f"{context_prefix}{target_section}"
+        f"{max_shots_instruction}"
+        f"{get_shot_duration_instruction(max_shot_duration)}"
+        f"{SUB_SHOT_INSTRUCTION}"
+        f"{VIDEO_PROMPT_TIMING_INSTRUCTION}"
+        f"{build_dialogue_instruction(scenes)}"
+    )
 
     # The batch's prompt format follows the base override, not the director
     # name — named directors (studio_ghibli) with an r2v/t2v base_override
@@ -1640,7 +1909,7 @@ CRITICAL SHOT REQUIREMENTS:
             shots = enforce_dialogue_coverage(
                 shots, scenes, shots_director=shots_director,
                 max_shot_duration=max_shot_duration, prompt_kind=prompt_kind,
-                characters=story_characters)
+                characters=story_characters, story_context=rewrite_story_context)
             rebalance_speech_durations(shots, max_shot_duration)
 
             # Enforce max_shots limit if specified

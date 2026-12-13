@@ -1,8 +1,8 @@
 """
 Configuration API endpoints
 """
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, BeforeValidator
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, BeforeValidator, Field
 from typing import Annotated, Optional, Any
 import sys
 import os
@@ -138,6 +138,7 @@ _CONFIG_FIELDS: Dict[str, Tuple[str, str, str]] = {
     # Narration / TTS
     "generate_narration":           ("GENERATE_NARRATION", "GENERATE_NARRATION", "bool"),
     "tts_method":                   ("TTS_METHOD", "TTS_METHOD", "str"),
+    "tts_workflow":                 ("TTS_WORKFLOW", "TTS_WORKFLOW", "str"),
     "tts_voice":                    ("TTS_VOICE", "TTS_VOICE", "str"),
     "elevenlabs_model":             ("ELEVENLABS_MODEL", "ELEVENLABS_MODEL", "str"),
     "elevenlabs_stability":         ("ELEVENLABS_STABILITY", "ELEVENLABS_STABILITY", "float"),
@@ -260,6 +261,73 @@ async def get_styles():
     return {"background_styles": config.load_background_styles()}
 
 
+class SheetTemplateRequest(BaseModel):
+    """Create/save a system sheet prompt template"""
+    kind: str = Field(..., description="Template kind: 'character', 'prop', 'background', or 'shared'")
+    name: str = Field(..., description="Template name (becomes the .md filename)")
+    content: str = Field(default="", description="Template text with {placeholder} fields")
+
+
+@router.get("/sheet-templates")
+async def get_sheet_templates(kind: str):
+    """System sheet prompt templates of one kind (committed templates/ folder).
+    Re-read on every call, so edits from the Assets page apply immediately."""
+    from core.sheet_templates import list_sheet_templates
+    try:
+        return {"templates": list_sheet_templates(kind)}
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/sheet-template")
+async def get_sheet_template(kind: str, name: str):
+    """Content of one system sheet template ({@...} references inlined)."""
+    from core.sheet_templates import read_sheet_template
+    try:
+        return {"kind": kind, "name": name, "content": read_sheet_template(kind, name)}
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/sheet-template")
+async def create_sheet_template(kind: str, name: str, request: SheetTemplateRequest):
+    """Create a new system sheet template (refuses to overwrite)."""
+    from core.sheet_templates import create_sheet_template as _create
+    try:
+        _create(kind, name, request.content)
+        return {"status": "created", "kind": kind, "name": name}
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.put("/sheet-template")
+async def save_sheet_template(kind: str, name: str, request: SheetTemplateRequest):
+    """Save (overwrite) an existing system sheet template."""
+    from core.sheet_templates import save_sheet_template as _save
+    try:
+        _save(kind, name, request.content)
+        return {"status": "saved", "kind": kind, "name": name}
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.delete("/sheet-template")
+async def delete_sheet_template(kind: str, name: str):
+    """Delete a system sheet template (the repo keeps history in source control)."""
+    from core.sheet_templates import delete_sheet_template as _delete
+    try:
+        _delete(kind, name)
+        return {"status": "deleted", "kind": kind, "name": name}
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.get("/directors")
 async def get_directors():
     """Get list of available directors for each stage"""
@@ -367,6 +435,7 @@ async def get_config():
             "available_image_workflows": list(getattr(config, 'IMAGE_WORKFLOWS', {}).keys()),
             "available_soundfx_workflows": list(getattr(config, 'SOUNDFX_WORKFLOWS', {}).keys()),
             "available_music_workflows": list(getattr(config, 'MUSIC_WORKFLOWS', {}).keys()),
+            "available_tts_workflows": list(getattr(config, 'TTS_WORKFLOWS', {}).keys()),
             "music_generation_mode": getattr(config, 'MUSIC_GENERATION_MODE', 'comfyui'),
             # Thinking/reasoning levels per provider (drives the Settings dropdown
             # + custom level input; THINKING_CONFIG_FIELDS maps provider -> field).

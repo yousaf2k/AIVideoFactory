@@ -29,6 +29,16 @@ export interface YouTubeMetadata {
   description_preview?: string;
 }
 
+/** Alternate reference sheet for a character (outfit, weapon state). A
+ *  variant whose `scenes` list contains a shot's scene replaces the base
+ *  sheet there; `shot.character_variants` overrides per shot. */
+export interface CharacterVariant {
+  name: string;
+  image_prompt?: string;
+  reference_image_path?: string;
+  scenes?: number[];
+}
+
 export interface Character {
   name: string;
   scene_id?: number;
@@ -46,6 +56,7 @@ export interface Character {
   voice_type?: string;
   personality?: string;
   attire?: string;
+  variants?: CharacterVariant[];
 }
 
 /** Recurring prop that gets a product reference sheet (r2v projects) */
@@ -173,6 +184,10 @@ export interface Scene {
   music_path?: string;
   music_paths?: string[];
   music_generated?: boolean;
+  // Sticky generation seeds (ComfyUI TTS/music): random on first generation,
+  // then reused.
+  narration_seed?: number | null;
+  music_seed?: number | null;
   set_prompt?: string;
   scene_image_path?: string;
   background_image_path?: string;
@@ -206,6 +221,9 @@ export interface Shot {
   props?: string[] | null;
   scene_name?: string;
   order_in_scene?: number;
+  // Manual character-sheet variant override: {character display name: variant name}.
+  // Wins over the variant's scene list; absent/unknown names use the base sheet.
+  character_variants?: Record<string, string> | null;
   // User settings (project shots_settings.json — never LLM-generated, merged
   // onto the shot by the backend). Only present when stored, i.e. non-default.
   shotbookmark?: boolean;
@@ -232,6 +250,12 @@ export interface Shot {
   music_prompt?: string;
   music_path?: string;
   music_generated?: boolean;
+  // Sticky generation seeds (ComfyUI): random on first generation, then
+  // reused; a dialog-level seed overrides both.
+  image_seed?: number | null;
+  video_seed?: number | null;
+  soundfx_seed?: number | null;
+  music_seed?: number | null;
   // Asset references (asset library feature) — ordered, first = primary.
   // Shapes: "i/{id}" (library), "{library}/i/{id}" (non-default library),
   // "p/{project_id}/{media_dir}/{filename}" (other projects' media).
@@ -279,6 +303,7 @@ export interface GlobalConfig {
   available_image_workflows?: string[];
   available_soundfx_workflows?: string[];
   available_music_workflows?: string[];
+  available_tts_workflows?: string[];
   music_generation_mode?: string;
   playwright_browser?: string;
   gemini_watermark_tool_image?: string;
@@ -372,6 +397,7 @@ export interface GlobalConfig {
   default_shot_length?: number;
   generate_narration?: boolean;
   tts_method?: string;
+  tts_workflow?: string;
   tts_voice?: string;
   elevenlabs_model?: string;
   elevenlabs_stability?: number;
@@ -518,6 +544,7 @@ export interface UpdateGlobalConfigRequest {
   default_shot_length?: number;
   generate_narration?: boolean;
   tts_method?: string;
+  tts_workflow?: string;
   tts_voice?: string;
   elevenlabs_model?: string;
   elevenlabs_stability?: number;
@@ -562,6 +589,8 @@ export interface UpdateShotRequest {
   camera?: string;
   narration?: string;
   scene_id?: number | null;
+  /** Manual character-sheet variant override: {character name: variant name}. Empty object clears overrides. */
+  character_variants?: Record<string, string> | null;
   // FLFI2V fields
   then_image_prompt?: string;
   now_image_prompt?: string;
@@ -910,6 +939,7 @@ export interface GenerateAssetRequest {
   reference_refs?: string[];
   gemini_model?: string; // geminiweb: exact model picker value
   gemini_thinking?: string; // geminiweb: thinking level
+  flow_model?: string; // flow: exact model picker value (e.g. "Nano Banana 3")
 }
 
 export interface GenerateWorkflowOption {

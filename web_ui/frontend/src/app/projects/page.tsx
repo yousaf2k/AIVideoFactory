@@ -85,6 +85,9 @@ export default function ProjectsPage() {
   // Blank mode: create the project without AI story generation — the user
   // writes story/scenes/characters manually in the project editor.
   const [createBlank, setCreateBlank] = useState(false);
+  // Auto-shot-planning: run shot planning right after the initial story
+  // completes, using the shots director / max shot duration chosen here.
+  const [generateShotsAfterStory, setGenerateShotsAfterStory] = useState(false);
   const [selectedAspectRatio, setSelectedAspectRatio] = useState<"16:9" | "9:16" | "21:8">("16:9");
   const [generatingThumbnails, setGeneratingThumbnails] = useState<
     Record<string, boolean>
@@ -147,10 +150,12 @@ export default function ProjectsPage() {
 
       setIsGeneratingStory(true);
 
+      let storySucceeded = false;
       try {
         // Automatically generate the initial story ONLY if not using a prompts file
         if (!request.prompts_file) {
           await api.generateStory(project.project_id, request.story_director);
+          storySucceeded = true;
         }
       } catch (storyError) {
         console.error("Failed to generate initial story:", storyError);
@@ -161,10 +166,30 @@ export default function ProjectsPage() {
         // Continue to the project page even if story generation fails
       }
 
+      // Optionally plan shots right after the story, using the options
+      // selected in this dialog (saved on the project). Skipped when the
+      // story failed — shot planning needs the story.
+      if (storySucceeded && generateShotsAfterStory) {
+        try {
+          await api.replanShots(project.project_id, {
+            shots_director: request.shots_director || "default",
+            max_shot_duration: request.max_shot_duration,
+          });
+        } catch (shotsError) {
+          console.error("Failed to generate initial shots:", shotsError);
+          toast.error(
+            `Shot generation failed: ${getApiErrorMessage(shotsError, "unknown error")}. You can retry it from the project page.`,
+            { duration: 10000 }
+          );
+          // Continue to the project page even if shot generation fails
+        }
+      }
+
       setShowNewDialog(false);
       setNewIdea("");
       setPromptsFile("");
       setCreateBlank(false);
+      setGenerateShotsAfterStory(false);
       // Navigate to the new project
       window.location.href = `/projects/${project.project_id}`;
     } catch (error) {
@@ -627,6 +652,29 @@ export default function ProjectsPage() {
                       straight in the editor where you add title, scenes, characters and
                       shots yourself.
                     </p>
+                  )}
+
+                  {!usePromptsFile && !createBlank &&
+                    (selectedProjectType === ProjectType.Documentary ||
+                      selectedProjectType === ProjectType.Movie) && (
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <Switch
+                        id="generateShotsAfterStory"
+                        checked={generateShotsAfterStory}
+                        onCheckedChange={setGenerateShotsAfterStory}
+                      />
+                      <label htmlFor="generateShotsAfterStory" className="text-sm font-medium text-foreground">
+                        Generate shots after story
+                      </label>
+                    </div>
+                    {generateShotsAfterStory && (
+                      <p className="text-xs text-muted-foreground -mt-1">
+                        Plans the shots automatically once the story completes, using the
+                        Shots Director and Max Shot Duration selected here.
+                      </p>
+                    )}
+                  </div>
                   )}
 
                   {selectedProjectType === ProjectType.Documentary && usePromptsFile && (

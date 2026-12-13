@@ -122,10 +122,12 @@ async def search_assets(
 
 
 @router.get("/entry")
-async def get_entry(ref: str = Query(..., description='Asset ref: "i/9f3ab21c" (library) or "p/{project_id}/{media_dir}/{filename}" (project media)'), probe: bool = False):
+async def get_entry(ref: str = Query(..., description='Asset ref: "i/9f3ab21c" (library), "p/{project_id}/{media_dir}/{filename}" (project media), or "sys/{kind}/{name}" (system sheet template)'), probe: bool = False):
     try:
         if ref.startswith("p/"):
             return asset_service.resolve_ref(ref, probe=probe)
+        if ref.startswith("sys/"):
+            return asset_service.get_system_template_entry(ref)
         return asset_service.get_entry(ref, probe=probe)
     except Exception as e:
         raise _http_error(e)
@@ -156,19 +158,23 @@ async def get_project_media(project_id: str):
 
 
 @router.get("/content", response_model=TextContent)
-async def get_asset_text(ref: str = Query(..., description='Text asset ref, e.g. "g/9f3ab21c" or "t/9f3ab21c"')):
-    """Full text/markdown content of a text-type asset (Guides, Templates)."""
+async def get_asset_text(ref: str = Query(..., description='Text asset ref, e.g. "g/9f3ab21c", "t/9f3ab21c", or "sys/{kind}/{name}" (system sheet template)')):
+    """Full text/markdown content of a text-type asset (Guides, Templates, System Templates)."""
     try:
+        if ref.startswith("sys/"):
+            return asset_service.read_system_template(ref, inline=False)
         return asset_service.read_text(ref)
     except Exception as e:
         raise _http_error(e)
 
 
 @router.get("/template", response_model=TextContent)
-async def get_expanded_template(ref: str = Query(..., description='Template ref, e.g. "t/9f3ab21c"')):
+async def get_expanded_template(ref: str = Query(..., description='Template ref, e.g. "t/9f3ab21c" or "sys/{kind}/{name}"')):
     """A Templates asset with every {@Category\\Title} reference recursively
     inlined — one composed template ready for placeholder rendering."""
     try:
+        if ref.startswith("sys/"):
+            return asset_service.read_system_template(ref, inline=True)
         return asset_service.expand_template(ref)
     except Exception as e:
         raise _http_error(e)
@@ -178,6 +184,8 @@ async def get_expanded_template(ref: str = Query(..., description='Template ref,
 async def update_asset_text(request: UpdateTextContentRequest):
     """Overwrite a Guides/Templates asset's content."""
     try:
+        if request.ref.startswith("sys/"):
+            return asset_service.write_system_template(request.ref, request.content)
         return asset_service.write_text(request.ref, request.content)
     except Exception as e:
         raise _http_error(e)
@@ -185,8 +193,14 @@ async def update_asset_text(request: UpdateTextContentRequest):
 
 @router.post("/text", response_model=AssetEntry)
 async def create_text_asset(request: CreateTextRequest):
-    """Create a new text asset (.txt) under a Guides/Templates category."""
+    """Create a new text asset (.txt) under a Guides/Templates category
+    (t/System/<Kind> creates a system sheet template)."""
     try:
+        if request.cat.startswith("t/System/"):
+            kind = request.cat.rsplit("/", 1)[-1]
+            from core.sheet_templates import create_sheet_template as _create_st
+            _create_st(kind, request.title, request.content)
+            return asset_service.get_system_template_entry(f"sys/{kind}/{request.title}")
         return asset_service.create_text(request.cat, request.title, request.content, request.library)
     except Exception as e:
         raise _http_error(e)
@@ -246,6 +260,11 @@ async def delete_asset(
     force: bool = Query(False, description="Delete even if referenced by shots (strips the references)"),
 ):
     try:
+        if ref.startswith("sys/"):
+            kind, name = asset_service.system_template_parts(ref)
+            from core.sheet_templates import delete_sheet_template as _delete_st
+            _delete_st(kind, name)
+            return {"deleted": True, "ref": ref}
         result = asset_service.delete(ref, force)
         if not result.get("deleted"):
             raise HTTPException(

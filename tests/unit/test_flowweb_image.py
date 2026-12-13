@@ -7,9 +7,13 @@ Unit tests for the FlowWeb (Google Flow, flow.google.com) image mode:
 - image_generator dispatch: mode='flow' routes to generate_image_flowweb and
   reference images no longer force an auto-switch to comfyui in flow mode
 - wrapper arg plumbing: model/outputs/profile flags reach the subprocess argv
+- concurrent tile attribution: claim registry, sibling-slot detection, and
+  _wait_for_new_image never saving a sibling worker's finished tile
+  (regression for wrong-image downloads with queued Nano Banana 3 runs)
 """
 import os
 import sys
+import time
 from unittest import mock
 
 import pytest
@@ -27,7 +31,7 @@ from core.image_generator import generate_image
 
 def test_flow_config_defaults():
     assert config.FLOWWEB_URL.startswith("https://flow.google.com")
-    assert config.FLOW_IMAGE_MODEL == "Nano Banana 2.1"
+    assert config.FLOW_IMAGE_MODEL == "Nano Banana 3"
     assert config.FLOW_IMAGE_OUTPUTS == "x1"
     assert config.FLOW_AGENT_MODE is False
     assert config.FLOWWEB_TIMEOUT >= 60
@@ -45,7 +49,7 @@ def test_flow_has_queue_engine_limit():
 
 
 def test_flow_choice_lists_match_flow_ui():
-    assert fsub.FLOW_MODEL_CHOICES == ["Nano Banana Pro", "Nano Banana 2 Lite", "Nano Banana 2.1"]
+    assert fsub.FLOW_MODEL_CHOICES == ["Nano Banana 2 Lite", "Nano Banana 2.1", "Nano Banana 3"]
     assert fsub.FLOW_OUTPUT_CHOICES == ["x1", "x2", "x3", "x4"]
     assert {"16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "3:2", "2:3"}.issubset(
         set(fsub.FLOW_ASPECT_RATIOS)
@@ -199,6 +203,23 @@ def test_control_text_matches_icon_ligature_prefixes():
     assert not fsub._control_text_matches({'text': 'nanobanana2.1x4'}, 'x1')
 
 
+def test_find_model_trigger_ignores_settings_chip():
+    """The prompt-bar settings chip embeds the model name too — the model
+    dropdown must be found by its 'Select model family' aria-label."""
+    controls = [
+        {"text": "nano banana 2.1 crop_16_9 x1", "aria": "settings trigger",
+         "haspopup": "", "cls": "mdc-button settings-trigger-button"},
+        {"text": "nano banana 2.1 arrow_drop_down", "aria": "select model family",
+         "haspopup": "menu", "cls": "mdc-button mat-mdc-menu-trigger"},
+    ]
+    trig = fsub._find_model_trigger(controls)
+    assert trig is not None
+    assert trig["aria"] == "select model family"
+
+    # No popover present: only the chip is visible -> no dropdown found
+    assert fsub._find_model_trigger([controls[0]]) is None
+
+
 def test_extract_aspect_ratio_and_trigger_detection():
     assert fsub._extract_aspect_ratio("aspect ratio: 16:9") == "16:9"
     assert fsub._extract_aspect_ratio("9:16arrow_drop_down") == "9:16"
@@ -321,6 +342,18 @@ def test_generate_image_dispatches_flow_mode():
     gen.assert_called_once()
     kwargs = gen.call_args.kwargs
     assert kwargs['project_title'] == "P"
+    # No picker override -> the Flow subprocess falls back to config.FLOW_IMAGE_MODEL
+    assert kwargs['model'] is None
+
+
+def test_generate_image_forwards_flow_model():
+    """The generate dialog's Flow Model picker reaches the Flow subprocess."""
+    with mock.patch('core.flowweb_image_generator.generate_image_flowweb') as gen:
+        gen.return_value = "/tmp/out.png"
+        generate_image("a sunset", "/tmp/out.png", mode="flow",
+                       project_title="P", flow_model="Nano Banana 3")
+    gen.assert_called_once()
+    assert gen.call_args.kwargs['model'] == "Nano Banana 3"
 
 
 def test_generate_image_keeps_flow_mode_with_reference_images():
@@ -331,6 +364,177 @@ def test_generate_image_keeps_flow_mode_with_reference_images():
                        reference_images=["/tmp/ref.png"])
     gen.assert_called_once()
     assert gen.call_args.kwargs.get('reference_image_path') == ["/tmp/ref.png"]
+
+
+# ── Concurrent tile attribution (wrong-image download regression) ────────────
+
+OWN = {'src': 'https://flow.google.com/asb/own', 'w': 768, 'h': 768,
+       'label': 'lighthouse on a cliff'}
+SIB = {'src': 'https://flow.google.com/asb/sib', 'w': 1376, 'h': 768,
+       'label': 'red sports car on a coastal highway'}
+PROMPT = "A lighthouse on a cliff during a storm, dramatic waves, moody sky"
+
+
+class _FakeClock:
+    """Controllable clock for _wait_for_new_image poll loops."""
+
+    def __init__(self, start=1000.0):
+        self.t = start
+
+    def time(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def _wait_page(results):
+    page = mock.MagicMock()
+    page.is_closed.return_value = False
+    page.evaluate.side_effect = list(results)
+    return page
+
+
+def _install_clock(monkeypatch, start=1000.0):
+    clock = _FakeClock(start)
+    monkeypatch.setattr(fsub.time, 'time', clock.time)
+    monkeypatch.setattr(fsub.time, 'sleep', clock.sleep)
+    return clock
+
+
+def test_tile_claim_round_trip_blocks_sibling(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    src = 'https://flow.google.com/asb/xyz'
+    assert fsub._try_claim_tile(src, str(tmp_path / 'a.png'), 'ws') is True
+    assert fsub._tile_claimed_by_other(src) is False  # our own claim
+
+    # A fresh claim from another (live) pid blocks both the claim and reuse
+    from core import json_atomic
+    json_atomic.atomic_write_json(fsub._tile_claims_path(), {
+        src: {'pid': 999999999, 'ts': time.time(), 'out': 'x', 'ws': 'ws'}})
+    with mock.patch.object(fsub, '_lock_holder_dead', return_value=False):
+        assert fsub._tile_claimed_by_other(src) is True
+        assert fsub._try_claim_tile(src, str(tmp_path / 'b.png'), 'ws') is False
+
+    # A dead or stale holder's claim is stolen
+    with mock.patch.object(fsub, '_lock_holder_dead', return_value=True):
+        assert fsub._tile_claimed_by_other(src) is False
+        assert fsub._try_claim_tile(src, str(tmp_path / 'c.png'), 'ws') is True
+
+
+def test_other_workers_active_detects_sibling_slot(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    monkeypatch.setattr(config, 'FLOW_PROJECT_CONCURRENCY', 2)
+    ws = 'slotws'
+    assert fsub._other_workers_active(ws) is False
+
+    other = fsub._slot_lock_path(ws, 0)
+    with open(other, 'w') as f:
+        f.write("999999999 0")
+    with mock.patch.object(fsub, '_lock_holder_dead', return_value=False):
+        assert fsub._other_workers_active(ws) is True
+    with mock.patch.object(fsub, '_lock_holder_dead', return_value=True):
+        assert fsub._other_workers_active(ws) is False
+    # Our own slot file never counts as a sibling
+    with mock.patch.object(fsub, '_HELD_LOCK_PATH', other), \
+         mock.patch.object(fsub, '_lock_holder_dead', return_value=False):
+        assert fsub._other_workers_active(ws) is False
+
+
+def test_wait_returns_own_tile_not_sibling(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    _install_clock(monkeypatch)
+    results = [{'ready': [SIB], 'busy': []}] * 2 + [{'ready': [SIB, OWN], 'busy': []}] * 3
+    with mock.patch.object(fsub, '_other_workers_active', return_value=True):
+        got = fsub._wait_for_new_image(
+            _wait_page(results), [], PROMPT, 60,
+            workspace_key='ws', output_path=str(tmp_path / 'own.png'))
+    assert got and got['src'] == OWN['src']
+    # Only our tile may end up claimed
+    import json
+    claims = json.load(open(fsub._tile_claims_path(), encoding='utf-8'))
+    assert OWN['src'].split('?')[0] in claims
+    assert SIB['src'].split('?')[0] not in claims
+
+
+def test_wait_skips_tile_claimed_by_sibling(tmp_path, monkeypatch):
+    """A tile claimed by a live sibling is invisible to us — even when its
+    label would word-match (the true owner downloads it, not us)."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    _install_clock(monkeypatch, start=1100.0)
+    from core import json_atomic
+    json_atomic.atomic_write_json(fsub._tile_claims_path(), {
+        OWN['src'].split('?')[0]: {'pid': 999999999, 'ts': 1100.0, 'out': 'x', 'ws': 'ws'}})
+    with mock.patch.object(fsub, '_lock_holder_dead', return_value=False):
+        results = [{'ready': [OWN], 'busy': []}] * 40
+        got = fsub._wait_for_new_image(
+            _wait_page(results), [], PROMPT, 30,
+            workspace_key='ws', output_path=str(tmp_path / 'own.png'))
+    assert got is None  # kept waiting, never saved the (claimed) tile
+
+
+def test_wait_extends_while_own_tile_is_busy(tmp_path, monkeypatch):
+    """Queued generation: a busy tile matching our prompt extends the wait past
+    FLOWWEB_TIMEOUT instead of giving up (and falling into the timeout
+    fallback that used to grab a sibling's finished image)."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    clock = _install_clock(monkeypatch)
+    busy_own = {'src': '', 'w': 0, 'h': 0, 'label': 'lighthouse on a cliff'}
+    results = [{'ready': [SIB], 'busy': [busy_own]}] * 12 \
+        + [{'ready': [SIB, OWN], 'busy': []}] * 3
+    with mock.patch.object(fsub, '_other_workers_active', return_value=True):
+        got = fsub._wait_for_new_image(
+            _wait_page(results), [], PROMPT, 30,
+            workspace_key='ws', output_path=str(tmp_path / 'own.png'))
+    assert got and got['src'] == OWN['src']
+    assert clock.t >= 1000 + 30 + 6, "wait must have run past the nominal timeout"
+
+
+def test_timeout_with_two_unclaimed_tiles_refuses(tmp_path, monkeypatch):
+    """The old fallback grabbed the newest tile on timeout — that is how
+    siblings downloaded each other's image. With several unclaimed candidates
+    and a sibling active, the run must fail instead."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    _install_clock(monkeypatch)
+    sib2 = {'src': 'https://flow.google.com/asb/sib2', 'w': 768, 'h': 1376,
+            'label': 'portrait of an old fisherman'}
+    with mock.patch.object(fsub, '_other_workers_active', return_value=True):
+        results = [{'ready': [SIB, sib2], 'busy': []}] * 40
+        got = fsub._wait_for_new_image(
+            _wait_page(results), [], PROMPT, 30,
+            workspace_key='ws', output_path=str(tmp_path / 'o.png'))
+    assert got is None
+    assert not os.path.exists(fsub._tile_claims_path()), "no tile may be claimed on refusal"
+
+
+def test_timeout_single_unclaimed_tile_is_accepted(tmp_path, monkeypatch):
+    """A generic label must not lose the image when it is unambiguous: a lone
+    unclaimed tile at timeout is still saved (old good behaviour kept)."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    _install_clock(monkeypatch)
+    generic = {'src': 'https://flow.google.com/asb/gen', 'w': 768, 'h': 768,
+               'label': 'generated image'}
+    with mock.patch.object(fsub, '_other_workers_active', return_value=True):
+        results = [{'ready': [generic], 'busy': []}] * 40
+        got = fsub._wait_for_new_image(
+            _wait_page(results), [], PROMPT, 30,
+            workspace_key='ws', output_path=str(tmp_path / 'g.png'))
+    assert got and got['src'] == generic['src']
+
+
+def test_wait_sole_candidate_without_siblings_accepted_fast(tmp_path, monkeypatch):
+    """No sibling holds a generation slot: the single new ready tile must be
+    ours even with a score-0 label — no full-timeout wait, no fallback."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    clock = _install_clock(monkeypatch)
+    generic = {'src': 'https://flow.google.com/asb/gen', 'w': 768, 'h': 768,
+               'label': 'generated image'}
+    results = [{'ready': [generic], 'busy': []}] * 5
+    got = fsub._wait_for_new_image(
+        _wait_page(results), [], PROMPT, 60,
+        workspace_key='ws', output_path=str(tmp_path / 'g.png'))
+    assert got and got['src'] == generic['src']
+    assert clock.t < 1000 + 30, "must be accepted long before the timeout"
 
 
 # ── Wrapper argv plumbing ────────────────────────────────────────────────────

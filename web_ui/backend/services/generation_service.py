@@ -639,7 +639,8 @@ class GenerationService:
                 prompt_id_callback=save_prompt_id,
                 existing_prompt_id=item.comfyui_prompt_id,
                 shot_id=item.shot_id,
-                gemini_mode=item.gemini_mode
+                gemini_mode=item.gemini_mode,
+                flow_model=item.flow_model
             )
 
             logger.info(f"Completed image generation for queue item {item.item_id}")
@@ -713,40 +714,105 @@ class GenerationService:
                 
             character = characters[item.character_index]
             variant = item.image_variant # "face" or "full"
-            
+
+            # Character sheet variant (characters[].variants[] entry) — a named
+            # alternate look (outfit, weapon state). Its image_prompt is the
+            # sheet description and the result lands on the variant entry.
+            variant_name = (item.variant_name or '').strip() or None
+            character_variant = None
+            if variant_name:
+                character_variant = next((v for v in (character.get('variants') or [])
+                                          if isinstance(v, dict) and v.get('name') == variant_name), None)
+                if character_variant is None:
+                    raise ValueError(f"Variant '{variant_name}' not found on character {item.character_index}")
+
             # Determine the base description to use
             base_desc = item.prompt_override
             if not base_desc:
                 # 1. Use combined image_prompt (new standard)
                 base_desc = character.get("image_prompt")
-                
+
                 # 2. Handle ThenVsNow variants
                 if not base_desc:
                     if variant == "then":
                         base_desc = character.get("then_prompt")
                     elif variant == "now":
                         base_desc = character.get("now_prompt")
-                
+
+                # 3. A sheet variant overrides the base description
+                if not base_desc and character_variant:
+                    base_desc = character_variant.get('image_prompt')
+
             if not base_desc:
-                base_desc = character.get("description", "")
+                base_desc = character_variant.get('image_prompt') if character_variant else character.get("description", "")
 
-            # Determine if we should apply the default photorealistic style
-            # If the user has already specified a style (e.g., "Studio Ghibli style"), we skip the default.
-            default_style = ""
-            if not item.background_style and "style" not in base_desc.lower() and "aesthetic" not in base_desc.lower():
-                default_style = "The style must be photorealistic, life-like live action shot on a DSLR camera with 35mm film and muted color tones, "
+            # Sheet prompt: an explicit prompt_override wins; otherwise a
+            # selected system template (or the kind's default template file —
+            # the editable mirror of the built-in) renders the prompt; the
+            # built-in Python builder is the deletion-safe fallback.
+            prompt = None
+            effective_template = item.template_name or '8-View Default'
+            if not item.prompt_override:
+                # The built-in {default_style} placeholder: photoreal unless the
+                # description already carries a style, and empty when a legacy
+                # background_style is prepended separately after the template.
+                if item.background_style:
+                    default_style_for_ctx = ""
+                elif "style" in base_desc.lower() or "aesthetic" in base_desc.lower():
+                    default_style_for_ctx = ""
+                else:
+                    default_style_for_ctx = ("The style must be photorealistic, life-like live action "
+                                             "shot on a DSLR camera with 35mm film and muted color tones, ")
+                from core.sheet_templates import render_sheet_template
+                try:
+                    prompt = render_sheet_template(
+                        'character', effective_template,
+                        values=item.template_values or {},
+                        context={
+                            'name': character.get('name') or '',
+                            'description': base_desc or '',
+                            'default_style': default_style_for_ctx,
+                            'style': item.background_style or '',
+                        },
+                    )
+                except FileNotFoundError:
+                    logger.warning(f"Sheet template '{effective_template}' not found — using built-in sheet prompt")
 
-            # Apply the professional character reference sheet template
-            # This template ensures high consistency by generating 8 views (4 full-body, 4 face close-ups)
-            prompt = (
-                f'create a professional character reference sheet for "{base_desc}, neutral gray background, detailed skin texture" '
-                f'divide the sheet into four different vertical columns, each representing a different angle for a total of eight shots, '
-                f'TOP ROW: Full-body views from head to toe facing four different directions (front,side,three-qarter view, back). '
-                f'All subjects in the top row must be fully visible including feet, with no cropping at the ankles, knees, or head. '
-                f'BOTTOM ROW: Four close-up shots of the face (including front and profile views) corresponding to each of the full-body shots above. '
-                f'{default_style}'
-                f'do not add any text.'
-            )
+            if prompt is None:
+                # Determine if we should apply the default photorealistic style
+                # If the user has already specified a style (e.g., "Studio Ghibli style"), we skip the default.
+                default_style = ""
+                if not item.background_style and "style" not in base_desc.lower() and "aesthetic" not in base_desc.lower():
+                    default_style = "The style must be photorealistic, life-like live action shot on a DSLR camera with 35mm film and muted color tones, "
+
+                # Apply the professional character reference sheet template
+                # This template ensures high consistency by generating 8 views (4 full-body, 4 face close-ups)
+                prompt = (
+                    f'create a professional character reference sheet for "{base_desc}, neutral gray background, detailed skin texture" '
+                    f'divide the sheet into four different vertical columns, each representing a different angle for a total of eight shots, '
+                    f'TOP ROW: Full-body views from head to toe facing four different directions (front,side,three-qarter view, back). '
+                    f'All subjects in the top row must be fully visible including feet, with no cropping at the ankles, knees, or head. '
+                    f'BOTTOM ROW: Four close-up shots of the face (including front and profile views) corresponding to each of the full-body shots above. '
+                    f'{default_style}'
+                    f'do not add any text.'
+                )
+                # Determine if we should apply the default photorealistic style
+                # If the user has already specified a style (e.g., "Studio Ghibli style"), we skip the default.
+                default_style = ""
+                if not item.background_style and "style" not in base_desc.lower() and "aesthetic" not in base_desc.lower():
+                    default_style = "The style must be photorealistic, life-like live action shot on a DSLR camera with 35mm film and muted color tones, "
+
+                # Apply the professional character reference sheet template
+                # This template ensures high consistency by generating 8 views (4 full-body, 4 face close-ups)
+                prompt = (
+                    f'create a professional character reference sheet for "{base_desc}, neutral gray background, detailed skin texture" '
+                    f'divide the sheet into four different vertical columns, each representing a different angle for a total of eight shots, '
+                    f'TOP ROW: Full-body views from head to toe facing four different directions (front,side,three-qarter view, back). '
+                    f'All subjects in the top row must be fully visible including feet, with no cropping at the ankles, knees, or head. '
+                    f'BOTTOM ROW: Four close-up shots of the face (including front and profile views) corresponding to each of the full-body shots above. '
+                    f'{default_style}'
+                    f'do not add any text.'
+                )
 
             # Named style (styles.json) selected in the UI — prepended at the
             # start of the image prompt
@@ -755,10 +821,18 @@ class GenerationService:
                 prompt = apply_background_style(prompt, item.background_style)
                 
             project_title = self._gemini_chat_title(story, item.project_id)
-            
+
+            # Sheet variants version their files separately from the base sheet:
+            # image_variant drives the shot_{idx}_{variant}_{version}.png family.
+            import re as _re
+            file_variant = variant
+            if character_variant:
+                slug = _re.sub(r'[^a-z0-9]+', '-', variant_name.lower()).strip('-')[:24] or 'variant'
+                file_variant = f"var_{slug}"
+
             # Fake a shot dict for _generate_single_image
             fake_shot = {
-                'id': f"char_{item.character_index}_{variant}",
+                'id': f"char_{item.character_index}_{file_variant}",
                 'index': item.character_index,
                 'image_prompt': prompt,
                 'character_name': character.get('name')
@@ -786,15 +860,16 @@ class GenerationService:
                 item.seed,
                 prompt,
                 project_title,
-                variant,
+                file_variant,
                 None, # reference_images
                 GenerationType.CHARACTER_IMAGE,
                 gemini_mode=item.gemini_mode,
                 # Reference sheets are always landscape 16:9 by spec (8-view
                 # grid), regardless of the project's aspect ratio.
-                aspect_ratio="16:9"
+                aspect_ratio="16:9",
+                flow_model=item.flow_model
             )
-            
+
             # Update story.json under the project lock with a fresh on-disk read,
             # so a parallel character completion can't be overwritten by a stale snapshot.
             relative_path = self._get_relative_path(image_path)
@@ -808,8 +883,16 @@ class GenerationService:
 
             def apply_character_ref(story):
                 characters = story.get('characters', [])
-                if variant_field and 0 <= character_index < len(characters):
+                if not (0 <= character_index < len(characters)):
+                    return
+                if variant_field and not character_variant:
                     characters[character_index][variant_field] = relative_path
+                elif character_variant is not None:
+                    # Sheet variant: write onto the matching variants[] entry
+                    for v in characters[character_index].get('variants') or []:
+                        if isinstance(v, dict) and v.get('name') == variant_name:
+                            v['reference_image_path'] = relative_path
+                            break
 
             updated_story = self.project_manager.update_story_safely(item.project_id, apply_character_ref)
 
@@ -821,7 +904,9 @@ class GenerationService:
             # reference_asset_ids instead of name matching.
             # In r2v projects the r2v video-ref sync supersedes the character
             # sync (it attaches characters + background + props together).
-            if variant == "character":
+            # Sheet variants re-sync too: their ref replaces the base sheet on
+            # the shots their scene list (or shot override) selects.
+            if variant == "character" or character_variant is not None:
                 try:
                     if self._get_project_video_generation_type(item.project_id) == 'r2v':
                         self.project_manager.sync_shot_video_refs(item.project_id)
@@ -1002,7 +1087,8 @@ class GenerationService:
                 prompt_id_callback=save_prompt_id,
                 existing_prompt_id=item.comfyui_prompt_id,
                 gemini_mode=item.gemini_mode,
-                no_music=getattr(item, 'no_music', False)
+                no_music=getattr(item, 'no_music', False),
+                seed=getattr(item, 'seed', None)
             )
 
             logger.info(f"Completed video generation for queue item {item.item_id}")
@@ -1018,6 +1104,9 @@ class GenerationService:
                     sfx_item = self._create_queue_item(
                         item.project_id, item.shot_index, GenerationType.SOUNDFX, shot, story, request=item
                     )
+                    # The video item's seed is the video seed — sound FX keeps
+                    # its own sticky seed
+                    sfx_item.seed = None
                     queue_service.add_items([sfx_item])
                     logger.info(f"Queued auto-chain SOUNDFX item for shot {item.shot_index}")
                 except Exception as sfx_err:
@@ -1055,7 +1144,6 @@ class GenerationService:
             from core.sheet_generator import background_base_text
             set_prompt = background_base_text(scene)
 
-            # Call generate_scene_background with overrides from the queue item
             await self.generate_scene_background(
                 project_id=item.project_id,
                 scene_id=item.scene_id,
@@ -1065,7 +1153,10 @@ class GenerationService:
                 seed=item.seed,
                 workflow=item.image_workflow,
                 image_mode=item.image_mode,
-                background_style=item.background_style
+                background_style=item.background_style,
+                template=item.template_name,
+                template_values=item.template_values,
+                flow_model=item.flow_model
             )
 
             # r2v: refresh shot reference attachments with the new background
@@ -1108,7 +1199,33 @@ class GenerationService:
             # bypasses the template.
             object_name = (item.prompt_override or '').strip() or prop.get('image_prompt') \
                 or prop.get('description') or prop.get('name', 'object')
-            prompt = prop_sheet_prompt({'name': object_name})
+            if not (item.prompt_override or '').strip() and not (prop.get('image_prompt') or '').strip() \
+                    and not (prop.get('description') or '').strip():
+                logger.warning(
+                    f"Prop {item.character_index} ('{prop.get('name')}') has no image_prompt — "
+                    f"building the sheet prompt from the bare name '{object_name}'. A bare "
+                    f"name is often ambiguous (a sword named 'Ember' would be drawn as fire); "
+                    f"add a prop description in Edit Story and regenerate the sheet.")
+
+            # Sheet prompt: explicit prompt_override (the object description)
+            # wins; otherwise a selected system template or the kind's default
+            # template file renders the prompt; the Python builder is the
+            # deletion-safe fallback.
+            prompt = None
+            effective_template = item.template_name or 'Product Sheet'
+            if not (item.prompt_override or '').strip():
+                from core.sheet_templates import render_sheet_template
+                try:
+                    prompt = render_sheet_template(
+                        'prop', effective_template,
+                        values=item.template_values or {},
+                        context={'name': prop.get('name') or object_name, 'description': object_name,
+                                 'style': item.background_style or ''},
+                    )
+                except FileNotFoundError:
+                    logger.warning(f"Sheet template '{effective_template}' not found — using built-in prop prompt")
+            if prompt is None:
+                prompt = prop_sheet_prompt({'name': object_name})
 
             # Named style (styles.json) selected in the UI — prepended at the
             # start of the image prompt
@@ -1152,7 +1269,8 @@ class GenerationService:
                 # every view of the multi-view template fits the grid
                 # (same as background reference sheets), regardless of the
                 # project's aspect ratio.
-                aspect_ratio="16:9"
+                aspect_ratio="16:9",
+                flow_model=item.flow_model
             )
             if not image_path or not os.path.exists(image_path):
                 raise RuntimeError(f"Failed to generate prop sheet for prop {item.character_index}")
@@ -1211,7 +1329,8 @@ class GenerationService:
                 item.shot_index,
                 force=getattr(item, 'force', True),
                 workflow=getattr(item, 'soundfx_workflow', None),
-                prompt_override=getattr(item, 'soundfx_prompt', None)
+                prompt_override=getattr(item, 'soundfx_prompt', None),
+                seed=getattr(item, 'seed', None)
             )
 
             logger.info(f"Completed sound FX generation for queue item {item.item_id}")
@@ -1230,7 +1349,8 @@ class GenerationService:
                     mode=getattr(item, 'music_mode', None),
                     workflow=getattr(item, 'music_workflow', None),
                     prompt_override=getattr(item, 'music_prompt', None),
-                    force=True
+                    force=True,
+                    seed=getattr(item, 'seed', None)
                 )
             else:
                 story = self.project_manager.get_story(item.project_id)
@@ -1245,7 +1365,8 @@ class GenerationService:
                     prompt_override=getattr(item, 'music_prompt', None),
                     gemini_mode=item.gemini_mode,
                     project_title=project_title,
-                    shot_id=item.shot_id
+                    shot_id=item.shot_id,
+                    seed=getattr(item, 'seed', None)
                 )
 
             logger.info(f"Completed music generation for queue item {item.item_id}")
@@ -1442,7 +1563,8 @@ class GenerationService:
             music_prompt=music_prompt,
             draft_low_res_video=getattr(request, 'draft_low_res_video', False) if request else False,
             resolution=(getattr(request, 'resolution', None) or None) if request else None,
-            gemini_mode=self._resolve_gemini_mode(request, shot)
+            gemini_mode=self._resolve_gemini_mode(request, shot),
+            flow_model=getattr(request, 'flow_model', None) if request else None
         )
 
     def _get_queue_item_id(
@@ -1661,6 +1783,8 @@ class GenerationService:
             project_title=project_title,
             scene_name=scene_name,
             prompt_override=getattr(request, 'prompt', None),
+            template_name=getattr(request, 'template', None),
+            template_values=getattr(request, 'template_values', None),
             seed=getattr(request, 'seed', None),
             image_mode=getattr(request, 'image_model', None),
             image_workflow=getattr(request, 'workflow', None),
@@ -1715,6 +1839,7 @@ class GenerationService:
             music_mode=getattr(request, 'mode', None) if request else None,
             music_workflow=getattr(request, 'workflow', None) if request else None,
             music_prompt=music_prompt,
+            seed=getattr(request, 'seed', None) if request else None,
         )
 
         queue_service = get_queue_service()
@@ -1739,6 +1864,9 @@ class GenerationService:
             character_index=character_index,
             generation_type=GenerationType.CHARACTER_IMAGE,
             image_variant=getattr(request, 'variant', None),
+            variant_name=getattr(request, 'variant_name', None),
+            template_name=getattr(request, 'template', None),
+            template_values=getattr(request, 'template_values', None),
             prompt_override=getattr(request, 'prompt_override', None),
             image_mode=getattr(request, 'image_mode', None),
             image_workflow=getattr(request, 'image_workflow', None),
@@ -1790,17 +1918,20 @@ class GenerationService:
             props = (story or {}).get('props') or []
             project_title = self._gemini_chat_title(story, project_id)
             for ci, char in enumerate(characters):
-                if not char.get('character_reference_image_path'):
-                    sheet_items.append(QueueItem(
-                        item_id="", project_id=project_id, character_index=ci,
-                        generation_type=GenerationType.CHARACTER_IMAGE,
-                        image_variant="character",
-                        image_mode=getattr(request, 'image_mode', None),
-                        image_workflow=getattr(request, 'image_workflow', None),
-                        seed=getattr(request, 'seed', None),
-                        gemini_mode=self._resolve_gemini_mode(request),
-                        priority=40, project_title=project_title,
-                        character_name=char.get('name')))
+                    if not char.get('character_reference_image_path'):
+                        sheet_items.append(QueueItem(
+                            item_id="", project_id=project_id, character_index=ci,
+                            generation_type=GenerationType.CHARACTER_IMAGE,
+                            image_variant="character",
+                            template_name=getattr(request, 'character_template', None),
+                            template_values=getattr(request, 'template_values', None),
+                            image_mode=getattr(request, 'image_mode', None),
+                            image_workflow=getattr(request, 'image_workflow', None),
+                            flow_model=getattr(request, 'flow_model', None),
+                            seed=getattr(request, 'seed', None),
+                            gemini_mode=self._resolve_gemini_mode(request),
+                            priority=40, project_title=project_title,
+                            character_name=char.get('name')))
             for scene in scenes:
                 if scene.get('scene_id') is not None and not scene.get('background_image_path'):
                     item = QueueItem(
@@ -1810,8 +1941,11 @@ class GenerationService:
                         # No prompt_override: the processor builds the sheet
                         # prompt from set_prompt/location; an override here
                         # would replace it with the raw location.
+                        template_name=getattr(request, 'background_template', None),
+                        template_values=getattr(request, 'template_values', None),
                         image_mode=getattr(request, 'image_mode', None),
                         image_workflow=getattr(request, 'image_workflow', None),
+                        flow_model=getattr(request, 'flow_model', None),
                         seed=getattr(request, 'seed', None),
                         gemini_mode=self._resolve_gemini_mode(request),
                         background_style=getattr(request, 'background_style', None),
@@ -1822,8 +1956,11 @@ class GenerationService:
                     sheet_items.append(QueueItem(
                         item_id="", project_id=project_id, character_index=pi,
                         generation_type=GenerationType.PROP_IMAGE,
+                        template_name=getattr(request, 'prop_template', None),
+                        template_values=getattr(request, 'template_values', None),
                         image_mode=getattr(request, 'image_mode', None),
                         image_workflow=getattr(request, 'image_workflow', None),
+                        flow_model=getattr(request, 'flow_model', None),
                         seed=getattr(request, 'seed', None),
                         gemini_mode=self._resolve_gemini_mode(request),
                         priority=50, project_title=project_title))
@@ -1973,7 +2110,8 @@ class GenerationService:
                             project_id, scene_index,
                             tts_method=request.tts_method,
                             tts_workflow=request.tts_workflow,
-                            voice=request.voice
+                            voice=request.voice,
+                            seed=getattr(request, 'seed', None)
                         )
                     finally:
                         self.active_scenes.pop(project_id, None)
@@ -1998,7 +2136,7 @@ class GenerationService:
         seed: Optional[int] = None, prompt_override: Optional[str] = None,
         project_title: Optional[str] = None, image_variant: str = None,
         prompt_id_callback=None, existing_prompt_id=None,
-        shot_id: str = None, gemini_mode: str = None
+        shot_id: str = None, gemini_mode: str = None, flow_model: str = None
     ) -> str:
         """
         Regenerate image for a single shot
@@ -2011,6 +2149,7 @@ class GenerationService:
             image_workflow: Override ComfyUI workflow
             project_title: Optional title for Gemini Web chat persistence
             image_variant: For FLFI2V shots, which variant to generate ("then", "now", or "both")
+            flow_model: Optional Flow image model override (generate-dialog picker)
 
         Returns:
             Path to generated image (or dict with "then"/"now" keys for FLFI2V)
@@ -2047,7 +2186,8 @@ class GenerationService:
                     image_mode, image_workflow, seed, project_title, image_variant,
                     prompt_override=prompt_override,
                     shot_id=shot_id,
-                    gemini_mode=gemini_mode
+                    gemini_mode=gemini_mode,
+                    flow_model=flow_model
                 )
                 # Return the NOW image path for backward compatibility
                 # (UI will use then_image_path/now_image_path for FLFI2V shots)
@@ -2114,7 +2254,8 @@ class GenerationService:
                 None,  # No variant for standard shots
                 reference_images,
                 None,  # generation_type
-                gemini_mode=gemini_mode
+                gemini_mode=gemini_mode,
+                flow_model=flow_model
             )
 
             # Mark as generated safely using shot_id
@@ -2157,7 +2298,8 @@ class GenerationService:
         seed: Optional[int], project_title: Optional[str], image_variant: str,
         prompt_override: Optional[str] = None,
         shot_id: str = None,
-        gemini_mode: str = None
+        gemini_mode: str = None,
+        flow_model: str = None
     ) -> dict:
         """Regenerate THEN and/or NOW images for FLFI2V shot"""
         from web_ui.backend.models.story import ProjectType
@@ -2259,7 +2401,9 @@ class GenerationService:
                     next_version = self._get_next_image_version(images_dir, shot_index, "now")
                     image_filename = f"shot_{shot_index:03d}_now_{next_version:03d}.png"
                     image_path = os.path.join(images_dir, image_filename)
-                    now_seed = 1 if next_version == 1 else seed
+                    # None falls through to the sticky image_seed resolution
+                    # inside _generate_single_image
+                    now_seed = seed
 
                     self._mark_queue_item_active(project_id, shot_index, GenerationType.NOW_IMAGE)
                     manager.broadcast_sync(project_id, {
@@ -2289,7 +2433,8 @@ class GenerationService:
                     result_path = await asyncio.to_thread(
                         self._generate_single_image, project_id, {**shot_to_use, 'image_prompt': now_prompt},
                         image_mode, now_workflow, now_seed, None, project_title, "now", now_reference_to_use, GenerationType.NOW_IMAGE,
-                        gemini_mode=gemini_mode
+                        gemini_mode=gemini_mode,
+                        flow_model=flow_model
                     )
 
                     shot_to_use['now_image_generated'] = True
@@ -2330,9 +2475,9 @@ class GenerationService:
                         # Call self recursively with variant="now" to ensure it's generated
                         # We use force=True to ensure it's actually generated since we're here because it's missing
                         await self._regenerate_flfi2v_images(
-                            project_id, shot_index, shot_to_use, story, True, 
+                            project_id, shot_index, shot_to_use, story, True,
                             image_mode, image_workflow, seed, project_title, "now",
-                            shot_id=shot_id, gemini_mode=gemini_mode
+                            shot_id=shot_id, gemini_mode=gemini_mode, flow_model=flow_model
                         )
                         # Refresh shot data after recursive call
                         shots = self.project_manager.get_shots(project_id)
@@ -2393,7 +2538,8 @@ class GenerationService:
                     result_path = await asyncio.to_thread(
                         self._generate_single_image, project_id, {**shot_to_use, 'image_prompt': then_prompt},
                         image_mode, then_workflow, seed, active_prompt_override, project_title, "then", then_reference_to_use, GenerationType.THEN_IMAGE,
-                        gemini_mode=gemini_mode
+                        gemini_mode=gemini_mode,
+                        flow_model=flow_model
                     )
 
                     shot_to_use['then_image_generated'] = True
@@ -2452,7 +2598,8 @@ class GenerationService:
         prompt_id_callback=None, existing_prompt_id=None,
         shot_id: str = None, prompt_override: Optional[str] = None,
         resolution: Optional[str] = None, gemini_mode: Optional[str] = None,
-        prompt_type: Optional[str] = None, no_music: bool = False
+        prompt_type: Optional[str] = None, no_music: bool = False,
+        seed: Optional[int] = None
     ) -> str:
         """
         Regenerate video for a single shot
@@ -2499,7 +2646,8 @@ class GenerationService:
                     video_mode, video_workflow, project_title, video_variant,
                     draft_low_res_video=draft_low_res_video,
                     shot_id=shot_id, prompt_override=prompt_override,
-                    resolution=resolution, gemini_mode=gemini_mode
+                    resolution=resolution, gemini_mode=gemini_mode,
+                    seed=seed
                 )
                 # Return the meeting video path for backward compatibility
                 # (UI will use meeting_video_path/departure_video_path for FLFI2V shots)
@@ -2553,7 +2701,8 @@ class GenerationService:
                 resolution=resolution,
                 gemini_mode=gemini_mode,
                 prompt_type=prompt_type,
-                no_music=no_music
+                no_music=no_music,
+                seed=seed
             )
 
             # Mark as rendered safely
@@ -2588,7 +2737,8 @@ class GenerationService:
 
 
     async def generate_soundfx(
-        self, project_id: str, shot_index: int, force: bool = False, workflow: str = None, prompt_override: str = None
+        self, project_id: str, shot_index: int, force: bool = False, workflow: str = None,
+        prompt_override: str = None, seed: Optional[int] = None
     ) -> str:
         """
         Generate sound effects for a shot's video using MMAudio ComfyUI workflow.
@@ -2597,6 +2747,7 @@ class GenerationService:
             project_id: Project identifier
             shot_index: Shot number (1-based)
             force: Force regeneration even if sound FX already exists
+            seed: Specific ComfyUI seed (None = sticky shot soundfx_seed, random on first generation)
 
         Returns:
             Path to generated video with sound effects
@@ -2639,7 +2790,8 @@ class GenerationService:
                 project_id,
                 shot,
                 workflow_key=workflow,
-                prompt_override=prompt_override
+                prompt_override=prompt_override,
+                seed=seed
             )
 
 
@@ -2687,7 +2839,7 @@ class GenerationService:
     async def generate_music(
         self, project_id: str, shot_index: int, force: bool = False, mode: str = None,
         workflow: str = None, prompt_override: str = None, gemini_mode: str = None,
-        project_title: str = None, shot_id: str = None
+        project_title: str = None, shot_id: str = None, seed: Optional[int] = None
     ) -> str:
         """
         Generate background music for a shot using the configured music mode.
@@ -2756,17 +2908,20 @@ class GenerationService:
 
             if resolved_mode == 'geminiweb':
                 from core.geminiweb_music_generator import generate_music_geminiweb
-                prefix = getattr(config, 'MUSIC_GEMINIWEB_PROMPT_PREFIX', 'Create a music:')
-                full_prompt = f"{prefix} {music_prompt}".strip()
+                # Duration leads the prompt ("30 seconds of ..."), same cap as
+                # the ComfyUI [duration] node path
+                gemini_duration = shot.get('duration') or 60.0
+                gemini_duration = max(1.0, min(float(gemini_duration), float(getattr(config, 'MUSIC_MAX_DURATION_SECONDS', 240))))
                 if not project_title:
                     story = self.project_manager.get_story(project_id)
                     project_title = self._gemini_chat_title(story, project_id)
                 final_path = await asyncio.to_thread(
                     generate_music_geminiweb,
-                    full_prompt,
+                    music_prompt,
                     output_path,
                     project_title,
-                    gemini_mode
+                    gemini_mode,
+                    gemini_duration
                 )
                 if not final_path or not os.path.exists(final_path):
                     raise RuntimeError(f"Music generation failed for shot {shot_index} (GeminiWeb)")
@@ -2775,7 +2930,8 @@ class GenerationService:
                     project_id,
                     shot,
                     workflow_key=workflow,
-                    prompt_override=music_prompt
+                    prompt_override=music_prompt,
+                    seed=seed
                 )
 
             # Update shot with music path atomically
@@ -2820,7 +2976,8 @@ class GenerationService:
             raise
 
     async def _generate_music_comfyui(self, project_id: str, shot: Dict[str, Any],
-                                      workflow_key: str = None, prompt_override: str = None) -> str:
+                                      workflow_key: str = None, prompt_override: str = None,
+                                      seed: Optional[int] = None) -> str:
         """Generate music for a shot using a ComfyUI workflow (asynchronous).
 
         Loads the specified (or default) music workflow template, injects the
@@ -2894,6 +3051,18 @@ class GenerationService:
             if 'filename_prefix' in output_inputs:
                 wf[output_node_id]['inputs']['filename_prefix'] = f"music_shot_{shot_index:03d}"
 
+        # Sticky seed: request seed > shot's stored music_seed > fresh random
+        if seed is None:
+            seed = shot.get('music_seed')
+        if seed is None:
+            seed = random.randint(0, 2**32 - 1)
+        from core.workflow_loader import inject_seed
+        seed_node_id = wf_info.get('seed_node_id')
+        if inject_seed(wf, seed_node_id, seed):
+            logger.info(f"Music seed for shot {shot_index}: {seed} (node {seed_node_id})")
+        else:
+            logger.warning(f"Music workflow '{wf_key}' has no seed node; seed {seed} not applied")
+
         # Submit to ComfyUI
         result = submit(wf)
         prompt_id = result.get('prompt_id')
@@ -2960,6 +3129,14 @@ class GenerationService:
         mp3_path = os.path.join(music_dir, f"shot_{shot_index:03d}_{version:03d}.mp3")
         self._convert_music_to_mp3(source_path, mp3_path)
 
+        # Pin the seed that produced this music
+        try:
+            self.project_manager.update_shot_metadata(
+                project_id, {'music_seed': seed},
+                shot_id=shot.get('id'), shot_index=shot_index)
+        except Exception as seed_err:
+            logger.warning(f"Could not persist music seed for shot {shot_index}: {seed_err}")
+
         return mp3_path
 
     def _get_next_music_version(self, music_dir: str, index: int, kind: str = None) -> int:
@@ -3025,7 +3202,8 @@ class GenerationService:
         mode: Optional[str] = None,
         workflow: Optional[str] = None,
         prompt_override: Optional[str] = None,
-        force: bool = False
+        force: bool = False,
+        seed: Optional[int] = None
     ) -> str:
         """
         Generate background music for a single scene.
@@ -3079,14 +3257,18 @@ class GenerationService:
 
             if resolved_mode == 'geminiweb':
                 from core.geminiweb_music_generator import generate_music_geminiweb
-                prefix = getattr(config, 'MUSIC_GEMINIWEB_PROMPT_PREFIX', 'Create a music:')
-                full_prompt = f"{prefix} {music_prompt}".strip()
+                # Duration leads the prompt when the scene has one set
+                gemini_duration = scene.get('scene_duration')
+                if gemini_duration:
+                    gemini_duration = max(1.0, min(float(gemini_duration), float(getattr(config, 'MUSIC_MAX_DURATION_SECONDS', 240))))
                 project_title = self._gemini_chat_title(story_data, project_id)
                 final_path = await asyncio.to_thread(
                     generate_music_geminiweb,
-                    full_prompt,
+                    music_prompt,
                     output_path,
-                    project_title
+                    project_title,
+                    None,  # gemini_mode
+                    gemini_duration
                 )
                 if not final_path or not os.path.exists(final_path):
                     raise RuntimeError(f"Music generation failed for scene {scene_id} (GeminiWeb)")
@@ -3145,6 +3327,16 @@ class GenerationService:
                     output_inputs = wf[output_node_id].get('inputs', {})
                     if 'filename_prefix' in output_inputs:
                         wf[output_node_id]['inputs']['filename_prefix'] = f"music_scene_{display_index:03d}"
+
+                # Sticky seed: request seed > scene's stored music_seed > random
+                if seed is None:
+                    seed = scene.get('music_seed')
+                if seed is None:
+                    seed = random.randint(0, 2**32 - 1)
+                from core.workflow_loader import inject_seed
+                seed_node_id = wf_info.get('seed_node_id')
+                if inject_seed(wf, seed_node_id, seed):
+                    logger.info(f"Music seed for scene {scene_id}: {seed} (node {seed_node_id})")
 
                 from core.comfy_client import submit, async_wait_for_prompt_completion_with_progress, get_output_file_path
 
@@ -3205,6 +3397,10 @@ class GenerationService:
                 scene = scenes[scene_id]
                 scene['music_path'] = rel_path
                 scene['music_generated'] = True
+                # Pin the ComfyUI seed that produced this music (None for
+                # geminiweb renders — keep any previously stored seed)
+                if seed is not None:
+                    scene['music_seed'] = seed
                 music_paths = scene.get('music_paths')
                 if not isinstance(music_paths, list):
                     music_paths = []
@@ -3241,7 +3437,7 @@ class GenerationService:
             })
             raise
 
-    async def _generate_soundfx_comfyui(self, project_id: str, shot: Dict[str, Any], workflow_key: str = None, prompt_override: str = None) -> str:
+    async def _generate_soundfx_comfyui(self, project_id: str, shot: Dict[str, Any], workflow_key: str = None, prompt_override: str = None, seed: Optional[int] = None) -> str:
         """Generate sound effects for a shot video using ComfyUI workflow (asynchronous).
 
         Loads the specified (or default) soundfx workflow template, uploads the shot video
@@ -3323,6 +3519,18 @@ class GenerationService:
         if combine_node_id and combine_node_id in wf:
             wf[combine_node_id]['inputs']['filename_prefix'] = f"soundfx_{shot_index:03d}"
 
+        # Sticky seed: request seed > shot's stored soundfx_seed > fresh random
+        if seed is None:
+            seed = shot.get('soundfx_seed')
+        if seed is None:
+            seed = random.randint(0, 2**32 - 1)
+        from core.workflow_loader import inject_seed
+        seed_node_id = wf_info.get("seed_node_id")
+        if inject_seed(wf, seed_node_id, seed):
+            logger.info(f"Sound FX seed for shot {shot_index}: {seed} (node {seed_node_id})")
+        else:
+            logger.warning(f"Sound FX workflow '{wf_key}' has no seed node; seed {seed} not applied")
+
         # Submit to ComfyUI
         result = submit(wf)
         prompt_id = result.get('prompt_id')
@@ -3396,6 +3604,15 @@ class GenerationService:
         if os.path.exists(source_path):
             shutil.copy2(source_path, sfx_save_path)
             logger.info(f"Sound FX video copied: {sfx_filename} ({os.path.getsize(sfx_save_path):,} bytes)")
+
+            # Pin the seed that produced this sound FX
+            try:
+                self.project_manager.update_shot_metadata(
+                    project_id, {'soundfx_seed': seed},
+                    shot_id=shot.get('id'), shot_index=shot_index)
+            except Exception as seed_err:
+                logger.warning(f"Could not persist soundfx seed for shot {shot_index}: {seed_err}")
+
             return sfx_save_path
         else:
             raise RuntimeError(f"Sound FX source file not found: {source_path}")
@@ -3585,7 +3802,8 @@ class GenerationService:
         force: bool, video_mode: Optional[str], video_workflow: Optional[str],
         project_title: Optional[str], video_variant: str, draft_low_res_video: bool = False,
         shot_id: str = None, prompt_override: Optional[str] = None,
-        resolution: Optional[str] = None, gemini_mode: Optional[str] = None
+        resolution: Optional[str] = None, gemini_mode: Optional[str] = None,
+        seed: Optional[int] = None
     ) -> dict:
         """Regenerate meeting and/or departure videos for FLFI2V shot"""
         shots = self.project_manager.get_shots(project_id)
@@ -3645,10 +3863,9 @@ class GenerationService:
                     )
                     video_filename = f"shot_{shot_index:03d}_meeting_{next_version:03d}.mp4"
 
-                    # Use seed=1 for first meeting video
-                    meeting_seed = 1 if next_version == 1 else None
-                    if next_version == 1:
-                        logger.info(f"FLFI2V shot {shot_index} meeting video using fixed seed: 1")
+                    # Sticky seed: request seed > shot video_seed > random
+                    # (resolved inside _generate_flfi2v_video; None passes through)
+                    meeting_seed = seed
 
                     # Mark MEETING_VIDEO queue item as active
                     self._mark_queue_item_active(project_id, shot_index, GenerationType.MEETING_VIDEO)
@@ -3745,10 +3962,9 @@ class GenerationService:
                     )
                     video_filename = f"shot_{shot_index:03d}_departure_{next_version:03d}.mp4"
 
-                    # Use seed=1 for first departure video
-                    departure_seed = 1 if next_version == 1 else None
-                    if next_version == 1:
-                        logger.info(f"FLFI2V shot {shot_index} departure video using fixed seed: 1")
+                    # Sticky seed: request seed > shot video_seed > random
+                    # (resolved inside _generate_flfi2v_video; None passes through)
+                    departure_seed = seed
 
                     # Find next shot for departure video using intelligent transition algorithm
                     story = self.project_manager.get_story(project_id)
@@ -3858,7 +4074,10 @@ class GenerationService:
         seed: Optional[int] = None,
         workflow: Optional[str] = None,
         image_mode: Optional[str] = None,
-        background_style: Optional[str] = None
+        background_style: Optional[str] = None,
+        template: Optional[str] = None,
+        template_values: Optional[Dict[str, str]] = None,
+        flow_model: Optional[str] = None
     ) -> str:
         """
         Generate background image for a scene using AI
@@ -3870,6 +4089,7 @@ class GenerationService:
             image_mode: Provider (comfyui, geminiweb, etc.)
             background_style: Named-style text (styles.json) appended to the
                 end of the final background prompt
+            flow_model: Optional Flow image model override (queue-item picker)
 
         Returns:
             Path to generated background image
@@ -3898,12 +4118,32 @@ class GenerationService:
             # Generate background using standard Flux workflow
             # Use override if provided, otherwise fallback to story set_prompt
             set_prompt = prompt if prompt else set_prompt # defined or story fallback
-            # Final image is a 2x2 multi-angle background sheet; reference
-            # sheets are always 16:9 by spec, so label each panel 16:9
-            # regardless of the project's aspect ratio.
-            from core.sheet_generator import background_grid_prompt
-            project_meta = self.project_manager.load_project(project_id) or {}
-            set_prompt = background_grid_prompt(set_prompt, "16:9")
+            # Sheet prompt: a selected system template (or the kind's default
+            # template file — the editable mirror of the 2x2 grid) renders the
+            # prompt; the Python grid builder is the deletion-safe fallback.
+            effective_template = template or '2x2 Multi-Angle Grid'
+            from core.sheet_generator import (
+                background_grid_prompt, _ESTABLISHING_VIEW_PREFIX_RE,
+            )
+            try:
+                from core.sheet_templates import render_sheet_template
+                stripped = _ESTABLISHING_VIEW_PREFIX_RE.sub('', set_prompt.strip())
+                set_prompt = render_sheet_template(
+                    'background', effective_template,
+                    values=template_values or {},
+                    context={
+                        'description': stripped,
+                        'background_prompt': stripped,
+                        'aspect_ratio': '16:9',
+                        'style': background_style or '',
+                    },
+                )
+            except FileNotFoundError:
+                logger.warning(f"Sheet template '{effective_template}' not found — using built-in background grid")
+                # Final image is a 2x2 multi-angle background sheet; reference
+                # sheets are always 16:9 by spec, so label each panel 16:9
+                # regardless of the project's aspect ratio.
+                set_prompt = background_grid_prompt(set_prompt, "16:9")
             if background_style:
                 from core.sheet_generator import apply_background_style
                 set_prompt = apply_background_style(set_prompt, background_style)
@@ -3937,7 +4177,8 @@ class GenerationService:
                 f"background_{scene_id:03d}_%03d.png",  # filename pattern
                 # Background reference sheets are always landscape 16:9 by
                 # spec, regardless of the project's aspect ratio.
-                aspect_ratio="16:9"
+                aspect_ratio="16:9",
+                flow_model=flow_model
             )
             if not result_path or not os.path.exists(result_path):
                 raise RuntimeError(f"Failed to generate background for scene {scene_id}")
@@ -3991,7 +4232,8 @@ class GenerationService:
         self, project_id: str, scene_id: int,
         tts_method: Optional[str] = None,
         tts_workflow: Optional[str] = None,
-        voice: Optional[str] = None
+        voice: Optional[str] = None,
+        seed: Optional[int] = None
     ) -> str:
         """
         Regenerate narration for a single scene
@@ -4018,6 +4260,16 @@ class GenerationService:
             text = scene.get('narration', '')
             if not text:
                 raise ValueError(f"Scene {scene_id} has no narration text")
+
+            # Sticky TTS seed (comfyui only): request seed > scene's stored
+            # narration_seed > fresh random. For Drama3 the seed picks the
+            # voice, so a stable seed reproduces the same voice.
+            comfyui_tts = (tts_method or getattr(config, 'TTS_METHOD', 'local')) == 'comfyui'
+            if comfyui_tts:
+                if seed is None:
+                    seed = scene.get('narration_seed')
+                if seed is None:
+                    seed = random.randint(0, 2**32 - 1)
 
             # Broadcast 0%
             manager.broadcast_sync(project_id, {
@@ -4047,7 +4299,7 @@ class GenerationService:
                 result = await asyncio.to_thread(
                     generate_scene_narration,
                     project_id, scene_id, text,
-                    tts_method, tts_workflow, voice
+                    tts_method, tts_workflow, voice, seed
                 )
             finally:
                 if binding is not None:
@@ -4066,6 +4318,9 @@ class GenerationService:
                         raise ValueError(f"Scene index {scene_id} out of range")
                     scene = scenes[scene_id]
                     scene['narration_path'] = rel_path
+                    # Pin the ComfyUI seed that produced this narration
+                    if seed is not None:
+                        scene['narration_seed'] = seed
                     narration_paths = scene.get('narration_paths')
                     if not isinstance(narration_paths, list):
                         narration_paths = []
@@ -4173,27 +4428,27 @@ class GenerationService:
                 from core.story_engine import generate_shots_from_then_vs_now_story
                 shots = generate_shots_from_then_vs_now_story(story_data)
             elif scene_id is not None:
-                # Per-scene replan: plan ONLY the target scene, then splice the
-                # new shots into the scene's old position. Every other scene's
-                # shots are untouched (their references, media and variations
-                # survive); indexes are renumbered sequentially afterwards.
+                # Per-scene replan: pass the full story so the planner keeps
+                # whole-story context (title, style, master script, props, and
+                # surrounding scene outline), while generating shots ONLY for
+                # the target scene. New shots splice into the scene's old
+                # position and every other scene's shots remain untouched.
                 scenes = story_data.get('scenes') or []
                 target = next((s for s in scenes
                                if s is not None and str(s.get('scene_id')) == str(scene_id)), None)
                 if target is None:
                     raise ValueError(f"Scene with scene_id {scene_id} not found in story")
 
-                scene_story = dict(story_data)
-                scene_story['scenes'] = [target]
                 logger.info(f"Re-planning only scene {scene_id} for project {project_id}")
                 scene_shots = await asyncio.to_thread(
                     plan_shots,
-                    json.dumps(scene_story, ensure_ascii=False),
+                    story_json,
                     max_shots=max_shots,
                     shots_director=shots_director,
                     max_shot_duration=max_shot_duration,
                     video_generation_type=project_meta.get('video_generation_type'),
-                    r2v_mode=_r2v_mode
+                    r2v_mode=_r2v_mode,
+                    target_scene_ids=[scene_id]
                 )
 
                 existing = self.project_manager.get_shots(project_id) or []
@@ -4466,7 +4721,8 @@ class GenerationService:
         gemini_mode: Optional[str] = None,
         output_dir: Optional[str] = None,
         filename_pattern: Optional[str] = None,
-        aspect_ratio: Optional[str] = None
+        aspect_ratio: Optional[str] = None,
+        flow_model: Optional[str] = None
     ) -> str:
         """Generate image for a single shot (synchronous)
 
@@ -4509,10 +4765,13 @@ class GenerationService:
             image_filename = f"shot_{shot_index:03d}_{next_version:03d}.png"
         image_path = os.path.join(actual_dir, image_filename)
 
-        # 1st time generation for a shot uses seed 1, next generations use random
-        # If specific seed provided, use it
+        # Sticky seeds: a request-level seed wins, then the shot's stored
+        # image_seed, else roll a fresh random one (persisted on success below)
         if seed is None:
-            seed = 1 if next_version == 1 else random.randint(0, 2**32 - 1)
+            seed = shot.get('image_seed')
+        if seed is None:
+            seed = random.randint(0, 2**32 - 1)
+        logger.info(f"Image seed for shot {shot_index}: {seed}")
 
         last_reported_progress = -1
 
@@ -4567,11 +4826,23 @@ class GenerationService:
             step_progress_callback=on_step_progress,
             project_title=project_title,
             reference_images=reference_images,  # Pass reference image for IP-Adapter
-            gemini_mode=gemini_mode
+            gemini_mode=gemini_mode,
+            flow_model=flow_model  # Flow model picker override (None = config default)
         )
 
         if not result_path or not os.path.exists(result_path):
             raise RuntimeError(f"Failed to generate image for shot {shot_index}")
+
+        # Pin the seed that produced this image so regenerations reproduce it.
+        # Only for real shot images — reference sheets/backgrounds pass their
+        # own generation types and must not write onto shot metadata.
+        if generation_type in (None, GenerationType.IMAGE):
+            try:
+                self.project_manager.update_shot_metadata(
+                    project_id, {'image_seed': seed},
+                    shot_id=shot.get('id'), shot_index=shot_index)
+            except Exception as seed_err:
+                logger.warning(f"Could not persist image seed for shot {shot_index}: {seed_err}")
 
         return result_path
 
@@ -4587,7 +4858,8 @@ class GenerationService:
                                resolution: Optional[str] = None,
                                gemini_mode: Optional[str] = None,
                                prompt_type: Optional[str] = None,
-                               no_music: bool = False) -> str:
+                               no_music: bool = False,
+                               seed: Optional[int] = None) -> str:
         """Generate video for a single shot (synchronous)"""
         import shutil
         import config
@@ -4785,6 +5057,19 @@ class GenerationService:
                                       workflow_config=workflow_config,
                                       reference_images=reference_images)
 
+                # Sticky seeds: request seed > shot's stored video_seed > fresh
+                # random, injected into the workflow's [seed]-tagged node
+                if seed is None:
+                    seed = shot.get('video_seed')
+                if seed is None:
+                    seed = random.randint(0, 2**32 - 1)
+                from core.workflow_loader import inject_seed
+                seed_node_id = (workflow_config or {}).get('seed_node_id')
+                if inject_seed(wf, seed_node_id, seed):
+                    logger.info(f"Video seed for shot {shot_index}: {seed} (node {seed_node_id})")
+                else:
+                    logger.warning(f"Video workflow '{workflow_name}' has no seed node; seed {seed} not applied")
+
                 # Submit to ComfyUI
                 result = submit(wf)
                 prompt_id = result.get('prompt_id')
@@ -4862,6 +5147,14 @@ class GenerationService:
             if os.path.exists(source_path):
                 shutil.copy2(source_path, video_save_path)
                 logger.info(f"Video copied: {video_filename} ({os.path.getsize(video_save_path):,} bytes)")
+
+                # Pin the seed that produced this video (comfyui renders only)
+                try:
+                    self.project_manager.update_shot_metadata(
+                        project_id, {'video_seed': seed},
+                        shot_id=shot.get('id'), shot_index=shot_index)
+                except Exception as seed_err:
+                    logger.warning(f"Could not persist video seed for shot {shot_index}: {seed_err}")
 
                 # Mark as rendered
                 self.project_manager.mark_video_rendered(project_id, shot_index, video_save_path)
@@ -4941,13 +5234,14 @@ class GenerationService:
             elif "value" in target_inputs:
                 prompt_input_name = "value"
 
-        # Set seed if provided (for first video generation)
-        if seed is not None and seed_node_id in wf:
-            seed_inputs = wf[seed_node_id].get("inputs", {})
-            seed_input_name = ("noise_seed" if "noise_seed" in seed_inputs
-                               else "seed" if "seed" in seed_inputs else "value")
-            wf[seed_node_id]["inputs"][seed_input_name] = seed
-            logger.info(f"FLFI2V video generation using seed: {seed} (node {seed_node_id}.{seed_input_name})")
+        # Sticky seed: request seed > shot's stored video_seed > fresh random
+        if seed is None:
+            seed = shot.get('video_seed')
+        if seed is None:
+            seed = random.randint(0, 2**32 - 1)
+        from core.workflow_loader import inject_seed
+        inject_seed(wf, seed_node_id, seed)
+        logger.info(f"FLFI2V video generation using seed: {seed} (node {seed_node_id})")
 
         # Inject images based on variant
         from core.comfy_client import prepare_comfyui_input_image
@@ -5076,6 +5370,15 @@ class GenerationService:
         if os.path.exists(source_path):
             shutil.copy2(source_path, video_save_path)
             logger.info(f"FLFI2V video copied: {video_filename} ({os.path.getsize(video_save_path):,} bytes)")
+
+            # Pin the seed that produced this video so regenerations repeat it
+            try:
+                self.project_manager.update_shot_metadata(
+                    project_id, {'video_seed': seed},
+                    shot_id=shot.get('id'), shot_index=shot_index)
+            except Exception as seed_err:
+                logger.warning(f"Could not persist FLFI2V video seed for shot {shot_index}: {seed_err}")
+
             return video_save_path
         else:
             raise RuntimeError(f"FLFI2V video source file not found: {source_path}")

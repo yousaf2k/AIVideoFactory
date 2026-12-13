@@ -3,8 +3,8 @@ GeminiWeb Music Subprocess - Browser-based music generation via gemini.google.co
 
 Runs as a standalone module (`python -m core.geminiweb_music_subprocess`) to isolate
 Playwright's asyncio event loop from the caller's event loop ("Event loop is closed"
-errors on Windows). Sends a "Create a music: ..." prompt to the Gemini web UI and
-downloads the returned audio attachment.
+errors on Windows). Sends a duration-led music prompt ("30 seconds of ...") to the
+Gemini web UI and downloads the returned audio attachment.
 
 Reuses the stable browser/chat/download helpers from core.geminiweb_video_subprocess;
 the music-specific parts are the prompt composition, the audio-response wait and the
@@ -292,17 +292,27 @@ def _convert_to_mp3(source_path: str, output_path: str) -> Optional[str]:
     return output_path
 
 
+def compose_music_prompt(music_prompt: str, duration: float = None) -> str:
+    """Build the prompt sent to Gemini: "<N> seconds of <prompt>" when a
+    duration is known, else the bare music prompt."""
+    prompt = (music_prompt or "").strip()
+    if duration and float(duration) > 0:
+        return f"{int(round(float(duration)))} seconds of {prompt}".strip()
+    return prompt
+
+
 def run(music_prompt: str, output_path: str, project_title: str = None,
-        profile_dir: str = None, gemini_mode: str = None) -> Optional[str]:
+        profile_dir: str = None, gemini_mode: str = None,
+        duration: float = None) -> Optional[str]:
     """Main entry point - run Playwright and generate music."""
     from playwright.sync_api import sync_playwright
 
     gemini_url = getattr(config, 'GEMINIWEB_URL', 'https://gemini.google.com/app')
     timeout = getattr(config, 'GEMINIWEB_TIMEOUT', 120)
 
-    # The prompt sent to Gemini always starts with the configured music prefix.
-    prefix = getattr(config, 'MUSIC_GEMINIWEB_PROMPT_PREFIX', 'Create a music:')
-    full_prompt = f"{prefix} {music_prompt}".strip()
+    # Duration-led prompt ("30 seconds of slow piano") — no "Create a music:"
+    # prefix; the music type is picked by the prompt content alone.
+    full_prompt = compose_music_prompt(music_prompt, duration)
 
     logger.info(f"Generating music (GeminiWeb subprocess): {output_path}")
     logger.debug(f"  Prompt: {full_prompt[:120]}...")
@@ -495,9 +505,10 @@ if __name__ == "__main__":
     parser.add_argument("project_title", nargs='?', default=None)
     parser.add_argument("--profile-dir", default=None)
     parser.add_argument("--gemini-mode", default=None)
+    parser.add_argument("--duration", default=None, type=float)
     args = parser.parse_args()
 
-    result = run(args.music_prompt, args.output_path, args.project_title, args.profile_dir, args.gemini_mode)
+    result = run(args.music_prompt, args.output_path, args.project_title, args.profile_dir, args.gemini_mode, args.duration)
     if result:
         print(f"SUCCESS:{result}")
         sys.exit(0)

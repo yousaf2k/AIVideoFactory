@@ -9,6 +9,7 @@
  * for backgrounds, a music_prompt for music, and narration text for TTS.
  */
 import { useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   Dialog,
   DialogContent,
@@ -19,6 +20,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { GenerationDialog, type GenerationConfig } from '@/components/shots/GenerationDialog';
 import { api } from '@/services/api';
+import { useConfig } from '@/hooks/useDirectors';
+import { SeedInput } from '@/components/ui/seed-input';
 import { Story } from '@/types';
 import { ProjectType } from '@/types';
 import { toast } from 'sonner';
@@ -54,6 +57,7 @@ interface VoiceConfig {
   method: string;
   workflow: string;
   voice: string;
+  seed?: number;
 }
 
 export default function BatchGenerateDialog({
@@ -64,6 +68,58 @@ export default function BatchGenerateDialog({
   isR2V = false,
 }: BatchGenerateDialogProps) {
   const isTvN = story.project_type === ProjectType.ThenVsNow;
+
+  // Per-kind system sheet templates (templates/ folder). "none" = built-in
+  // sheet prompt; a chosen template renders server-side with {name}/
+  // {description} filled from each character/scene and {Style} from the
+  // shared style select below.
+  const [characterTemplate, setCharacterTemplate] = useState('none');
+  const [propTemplate, setPropTemplate] = useState('none');
+  const [backgroundTemplate, setBackgroundTemplate] = useState('none');
+  const templateQuery = (kind: string) => ({
+    queryKey: ['sheet-templates', kind],
+    queryFn: () => api.getSheetTemplates(kind).catch(() => [] as Array<{ name: string }>),
+    staleTime: 5 * 60 * 1000,
+    enabled: open,
+  });
+  const { data: charTemplates = [] } = useQuery(templateQuery('character'));
+  const { data: propTemplates = [] } = useQuery(templateQuery('prop'));
+  const { data: bgTemplates = [] } = useQuery(templateQuery('background'));
+
+  // Shared style dropdown: the {Style:...} options of Shared/Styles.md
+  const { data: stylesTemplate } = useQuery({
+    queryKey: ['sheet-template', 'shared', 'Styles'],
+    queryFn: () => api.getSheetTemplate('shared', 'Styles').catch(() => ({ content: '' })),
+    staleTime: 5 * 60 * 1000,
+    enabled: open,
+  });
+  const styleOptions = useMemo(() => {
+    const body = stylesTemplate?.content || '';
+    const m = body.match(/\{Style:([^{}\n]+?)\}/);
+    // Options are "Name:Value" pairs — the name renders in the dropdown, the
+    // value fills the prompt. Plain options are their own value.
+    return m
+      ? m[1]
+          .split('|')
+          .map((o) => o.trim())
+          .filter(Boolean)
+          .map((opt) => {
+            const c = opt.indexOf(':');
+            if (c === -1) return { value: opt, label: opt };
+            return { label: opt.slice(0, c).trim(), value: opt.slice(c + 1).trim() };
+          })
+      : [];
+  }, [stylesTemplate]);
+  const [styleChoice, setStyleChoice] = useState('none');
+  // "None" with a selected template strips the {Style} placeholder entirely
+  // (headless render) instead of silently applying the first option.
+  const anyTemplateSelected = [characterTemplate, propTemplate, backgroundTemplate]
+    .some((t) => t !== 'none');
+  const templateValues = !anyTemplateSelected
+    ? undefined
+    : styleChoice !== 'none'
+      ? { Style: styleChoice }
+      : { Style: '' };
 
   // Eligible targets per category (only items that carry a prompt)
   const targets = useMemo(() => {
@@ -199,7 +255,8 @@ export default function BatchGenerateDialog({
       gemini_mode: imageCfg?.gemini_mode,
       gemini_model: imageCfg?.gemini_model,
       gemini_thinking: imageCfg?.gemini_thinking,
-      background_style: imageCfg?.backgroundStyle,
+      template: characterTemplate !== 'none' ? characterTemplate : undefined,
+      template_values: templateValues,
     });
 
     // Character reference sheets
@@ -221,7 +278,10 @@ export default function BatchGenerateDialog({
       let ok = 0;
       for (const t of targets.propTargets) {
         try {
-          await api.generatePropReferenceImage(projectId, t.index, imageRequest());
+          await api.generatePropReferenceImage(projectId, t.index, {
+            ...imageRequest(),
+            template: propTemplate !== 'none' ? propTemplate : undefined,
+          });
           ok++;
         } catch {
           failures.push(`prop #${t.index + 1}`);
@@ -239,7 +299,8 @@ export default function BatchGenerateDialog({
             seed,
             workflow: imageCfg?.workflow,
             image_model: imageCfg?.mode,
-            background_style: imageCfg?.backgroundStyle,
+            template: backgroundTemplate !== 'none' ? backgroundTemplate : undefined,
+            template_values: templateValues,
           });
           ok++;
         } catch {
@@ -277,6 +338,7 @@ export default function BatchGenerateDialog({
             tts_method: voiceCfg.method,
             tts_workflow: voiceCfg.method === 'comfyui' ? voiceCfg.workflow : undefined,
             voice: voiceCfg.voice,
+            seed: voiceCfg.seed,
           }
         );
         parts.push(`${targets.narrationTargets.length} narration${targets.narrationTargets.length > 1 ? 's' : ''}`);
@@ -377,8 +439,53 @@ export default function BatchGenerateDialog({
           projectId={projectId}
           title="Batch Image Options"
           hidePrompt
-          withReferenceStyle
           onSubmit={(cfg) => handleOptionDone('image', cfg)}
+          extraImageContent={
+            <div className="space-y-2 pt-2 border-t">
+              <label className="block text-xs font-medium text-muted-foreground">Sheet Templates</label>
+              {[
+                { label: 'Character template', value: characterTemplate, set: setCharacterTemplate, options: charTemplates },
+                { label: 'Prop template', value: propTemplate, set: setPropTemplate, options: propTemplates },
+                { label: 'Background template', value: backgroundTemplate, set: setBackgroundTemplate, options: bgTemplates },
+              ].map(({ label, value, set, options }) => (
+                <div key={label} className="flex items-center gap-2">
+                  <span className="text-[10px] text-muted-foreground w-32 shrink-0">{label}</span>
+                  <Select value={value} onValueChange={set}>
+                    <SelectTrigger className="w-full h-7 text-xs">
+                      <SelectValue placeholder="Built-in" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">Built-in (project default)</SelectItem>
+                      {options.map((t) => (
+                        <SelectItem key={t.name} value={t.name}>{t.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ))}
+              {styleOptions.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] text-muted-foreground w-32 shrink-0">Style</span>
+                  <Select value={styleChoice} onValueChange={setStyleChoice}>
+                    <SelectTrigger className="w-full h-7 text-xs">
+                      <SelectValue placeholder="None" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">None</SelectItem>
+                      {styleOptions.map(({ value, label }) => (
+                        <SelectItem key={value} value={value}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <p className="text-[10px] text-muted-foreground italic">
+                Applied to the character / prop / background sheets queued by this batch.
+              </p>
+            </div>
+          }
         />
       )}
       {activeOption === 'music' && (
@@ -426,6 +533,12 @@ function VoiceOptionsDialog({
   const [method, setMethod] = useState('local');
   const [workflow, setWorkflow] = useState('default');
   const [voice, setVoice] = useState('en-US-AriaNeural');
+  // Empty seed = auto (each scene rolls its own sticky seed server-side)
+  const [seed, setSeed] = useState<number | ''>('');
+  const { data: globalConfig } = useConfig();
+  const ttsWorkflows = globalConfig?.available_tts_workflows?.length
+    ? globalConfig.available_tts_workflows
+    : ['default'];
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
@@ -449,16 +562,28 @@ function VoiceOptionsDialog({
           </div>
 
           {method === 'comfyui' && (
-            <div className="grid grid-cols-4 items-center gap-3">
-              <label className="text-right text-sm">Workflow</label>
-              <Select value={workflow} onValueChange={setWorkflow}>
-                <SelectTrigger className="col-span-3">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="default">Default TTS</SelectItem>
-                </SelectContent>
-              </Select>
+            <div className="grid grid-cols-4 items-start gap-3">
+              <label className="text-right text-sm pt-1">Workflow</label>
+              <div className="col-span-3 space-y-3">
+                <Select value={workflow} onValueChange={setWorkflow}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ttsWorkflows.map((wf) => (
+                      <SelectItem key={wf} value={wf}>
+                        {wf === 'default' ? 'Default TTS' : wf.replace(/_/g, ' ')}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <SeedInput
+                  label=""
+                  value={seed}
+                  onChange={setSeed}
+                  hint="Random per scene on first generation, then reused. Empty = auto."
+                />
+              </div>
             </div>
           )}
 
@@ -499,7 +624,7 @@ function VoiceOptionsDialog({
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button
-            onClick={() => onSubmit({ method, workflow, voice })}
+            onClick={() => onSubmit({ method, workflow, voice, seed: method === 'comfyui' && seed !== '' ? seed : undefined })}
             disabled={executing}
           >
             {executing ? (

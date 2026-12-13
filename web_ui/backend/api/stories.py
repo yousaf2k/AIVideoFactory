@@ -20,13 +20,16 @@ from web_ui.backend.models.story import (
     SelectSceneNarrationRequest, BackgroundGenerationRequest
 )
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Optional, Dict
 
 class GenerateCharacterReferenceRequest(BaseModel):
     # Optional so prop reference generation (which ignores the variant) can
     # reuse this request model without sending a placeholder value.
     variant: Optional[str] = Field(default="character", description="'then', 'now', or 'character'")
+    variant_name: Optional[str] = Field(default=None, description="Name of a characters[].variants[] entry to generate into (overrides the base sheet target)")
     prompt_override: Optional[str] = None
+    template: Optional[str] = Field(default=None, description="System sheet prompt template name (templates/ folder) — rendered with {name}/{description}/{Style} filled")
+    template_values: Optional[Dict[str, str]] = Field(default=None, description="User-filled template placeholder values (e.g. the chosen Style)")
     image_mode: Optional[str] = None
     image_workflow: Optional[str] = None
     seed: Optional[int] = None
@@ -34,6 +37,18 @@ class GenerateCharacterReferenceRequest(BaseModel):
     gemini_model: Optional[str] = None
     gemini_thinking: Optional[str] = None
     background_style: Optional[str] = Field(default=None, description="Named-style text (styles.json) appended to the sheet prompt")
+
+
+def _apply_character_ref_path(character: dict, variant: str, variant_name: Optional[str], relative_path: str) -> None:
+    """Write a reference image path onto a character: the base/then/now field,
+    or the matching variants[] entry when variant_name is set."""
+    if variant_name:
+        for v in character.get('variants') or []:
+            if isinstance(v, dict) and v.get('name') == variant_name:
+                v['reference_image_path'] = relative_path
+                return
+        raise ValueError(f"Variant '{variant_name}' not found on character '{character.get('name')}'")
+    character[f"{variant}_reference_image_path"] = relative_path
 from web_ui.backend.services.project_service import ProjectService
 from web_ui.backend.services.generation_service import get_generation_service
 from core.story_engine import build_story, normalize_scene_ids
@@ -57,7 +72,8 @@ async def generate_scene_narration(project_id: str, scene_id: int, request: Gene
             project_id, scene_id,
             tts_method=request.tts_method,
             tts_workflow=request.tts_workflow,
-            voice=request.voice
+            voice=request.voice,
+            seed=request.seed
         ))
         return {"status": "queued", "message": f"Narration generation for scene {scene_id} started"}
     except Exception as e:
@@ -387,6 +403,16 @@ async def update_story(project_id: str, request: UpdateStoryRequest):
         story_json = json.dumps(story, ensure_ascii=False, indent=2)
         project_manager.save_story(project_id, story_json)
 
+        # Character sheet variants: a save can change a variant's scene list
+        # (or add/remove one), which changes which sheet each shot should
+        # reference — re-run the attachment sync so shot refs follow the new
+        # assignment immediately (idempotent; no-op for non-r2v projects).
+        if any((c.get('variants') or []) for c in (story.get('characters') or [])):
+            try:
+                project_manager.sync_shot_video_refs(project_id)
+            except Exception as sync_err:
+                logger.warning(f"Could not sync shot refs after story save: {sync_err}")
+
         # Return updated project
         return project_service.get_project(project_id)
 
@@ -546,16 +572,20 @@ async def upload_character_reference(
     project_id: str,
     character_index: int,
     variant: str,
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    variant_name: Optional[str] = None
 ):
     """
-    Upload reference image for a character (THEN or NOW variant)
+    Upload reference image for a character (THEN or NOW variant, base sheet,
+    or a named character variants[] entry via variant_name)
 
     Args:
         project_id: Project identifier
         character_index: 0-based index of the character in story.characters
         variant: "then", "now", or "character" - which variant to upload
         file: Image file to upload
+        variant_name: optional characters[].variants[] name — uploads into that
+            variant's reference_image_path instead of the base field
     """
     try:
         # Validate variant
@@ -564,6 +594,7 @@ async def upload_character_reference(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid variant '{variant}'. Must be 'then', 'now', or 'character'"
             )
+        variant_name = (variant_name or '').strip() or None
 
         # Load story
         project_dir = project_manager.get_project_dir(project_id)
@@ -588,6 +619,16 @@ async def upload_character_reference(
 
         character = characters[character_index]
 
+        # Validate the variant target exists before saving anything
+        if variant_name:
+            found = any(isinstance(v, dict) and v.get('name') == variant_name
+                        for v in character.get('variants') or [])
+            if not found:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Variant '{variant_name}' not found on character '{character.get('name')}'"
+                )
+
         # Validate file type
         if not file.content_type or not file.content_type.startswith('image/'):
             raise HTTPException(
@@ -602,10 +643,11 @@ async def upload_character_reference(
         images_dir = os.path.join(project_dir, "images")
         os.makedirs(images_dir, exist_ok=True)
 
+        file_variant = variant_name or variant
         file_extension = os.path.splitext(file.filename)[1] if file.filename else '.png'
         next_version = generation_service._get_next_image_version(
-            images_dir, character_index, variant)
-        unique_filename = f"shot_{character_index:03d}_{variant}_{next_version:03d}{file_extension}"
+            images_dir, character_index, file_variant)
+        unique_filename = f"shot_{character_index:03d}_{file_variant}_{next_version:03d}{file_extension}"
         file_path = os.path.join(images_dir, unique_filename)
 
         # Save uploaded file
@@ -613,13 +655,13 @@ async def upload_character_reference(
             shutil.copyfileobj(file.file, f)
 
         # Update character model on the FRESH story under the project lock
-        field_name = f"{variant}_reference_image_path"
         relative_path = f"output/projects/{project_id}/images/{unique_filename}"
 
         def set_character_ref(current_story):
             current_characters = current_story.get('characters', [])
             if 0 <= character_index < len(current_characters):
-                current_characters[character_index][field_name] = relative_path
+                _apply_character_ref_path(
+                    current_characters[character_index], variant, variant_name, relative_path)
 
         story_data = project_manager.update_story_safely(project_id, set_character_ref) or story_data
 
@@ -627,7 +669,9 @@ async def upload_character_reference(
         # uploaded image to the character's shots so generation picks it up from
         # reference_asset_ids instead of name matching.
         # In r2v projects sync_shot_video_refs supersedes sync_character_asset_refs.
-        if variant == "character":
+        # Sheet variants re-sync too (their ref replaces the base sheet on the
+        # shots their scene list or override selects).
+        if variant == "character" or variant_name:
             try:
                 if (project_manager.load_project(project_id) or {}).get('video_generation_type') == 'r2v':
                     project_manager.sync_shot_video_refs(project_id)
@@ -664,9 +708,53 @@ async def upload_character_reference(
         )
 
 
+@router.delete("/characters/{character_index}/variants/{variant_name}")
+async def delete_character_variant(project_id: str, character_index: int, variant_name: str):
+    """Remove a character variants[] entry (the sheet file stays on disk)."""
+    try:
+        removed = {}
+
+        def remove_variant(current_story):
+            current_characters = current_story.get('characters', [])
+            if not (0 <= character_index < len(current_characters)):
+                raise ValueError(f"Character index {character_index} out of range")
+            variants = current_characters[character_index].get('variants') or []
+            kept, removed_entry = [], None
+            for v in variants:
+                if isinstance(v, dict) and v.get('name') == variant_name and removed_entry is None:
+                    removed_entry = v
+                else:
+                    kept.append(v)
+            if removed_entry is None:
+                raise ValueError(f"Variant '{variant_name}' not found")
+            current_characters[character_index]['variants'] = kept
+            removed['name'] = variant_name
+            removed['reference_image_path'] = removed_entry.get('reference_image_path')
+
+        try:
+            project_manager.update_story_safely(project_id, remove_variant)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+        from web_ui.backend.websocket.manager import manager
+        story_data = project_manager.get_story(project_id)
+        manager.broadcast_sync(project_id, {"type": "story_updated", "project_id": project_id, "story": story_data})
+        logger.info(f"Removed variant '{variant_name}' from character {character_index} in {project_id}")
+        return {"status": "success", "removed": removed}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error removing character variant: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to remove character variant: {str(e)}"
+        )
+
+
 class UseCharacterAssetRequest(BaseModel):
     ref: str = Field(..., description='Asset ref: "i/9f3ab21c" (library) or "p/{project_id}/{media_dir}/{filename}" (project media)')
     variant: Optional[str] = Field(default="character", description="'then', 'now', or 'character'")
+    variant_name: Optional[str] = Field(default=None, description="characters[].variants[] name — attaches into that variant instead of the base field")
 
 
 @router.post("/characters/{character_index}/use-asset")
@@ -676,7 +764,8 @@ async def use_asset_as_character_reference(
     request: UseCharacterAssetRequest
 ):
     """
-    Use an Asset Library image as a character reference (any variant).
+    Use an Asset Library image as a character reference (any variant, or a
+    named character variants[] entry via variant_name).
 
     Mirrors the character reference upload: the library file is copied into
     the project's images/ dir under the same versioned
@@ -685,6 +774,7 @@ async def use_asset_as_character_reference(
     """
     try:
         variant = request.variant or "character"
+        variant_name = (request.variant_name or '').strip() or None
         if variant not in ["then", "now", "character"]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -711,6 +801,16 @@ async def use_asset_as_character_reference(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Character index {character_index} out of range (0-{len(characters)-1})"
             )
+
+        # Validate the variant target exists before resolving/saving anything
+        if variant_name:
+            found = any(isinstance(v, dict) and v.get('name') == variant_name
+                        for v in characters[character_index].get('variants') or [])
+            if not found:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Variant '{variant_name}' not found on character '{characters[character_index].get('name')}'"
+                )
 
         # Resolve the asset ref to a file on disk (library and project-media
         # refs both supported)
@@ -739,26 +839,29 @@ async def use_asset_as_character_reference(
         images_dir = os.path.join(project_dir, "images")
         os.makedirs(images_dir, exist_ok=True)
 
+        file_variant = variant_name or variant
         file_extension = os.path.splitext(source_path)[1] or '.png'
         next_version = generation_service._get_next_image_version(
-            images_dir, character_index, variant)
-        unique_filename = f"shot_{character_index:03d}_{variant}_{next_version:03d}{file_extension}"
+            images_dir, character_index, file_variant)
+        unique_filename = f"shot_{character_index:03d}_{file_variant}_{next_version:03d}{file_extension}"
         shutil.copyfile(source_path, os.path.join(images_dir, unique_filename))
 
         # Update character model on the FRESH story under the project lock
-        field_name = f"{variant}_reference_image_path"
         relative_path = f"output/projects/{project_id}/images/{unique_filename}"
 
         def set_character_ref(current_story):
             current_characters = current_story.get('characters', [])
             if 0 <= character_index < len(current_characters):
-                current_characters[character_index][field_name] = relative_path
+                _apply_character_ref_path(
+                    current_characters[character_index], variant, variant_name, relative_path)
 
         story_data = project_manager.update_story_safely(project_id, set_character_ref) or story_data
 
         # Same attachment flow as uploads: character refs flow to shots as
-        # asset references (r2v -> sync_shot_video_refs, i2v/t2v -> sync_character_asset_refs)
-        if variant == "character":
+        # asset references (r2v -> sync_shot_video_refs, i2v/t2v -> sync_character_asset_refs).
+        # Sheet variants re-sync too (their ref replaces the base sheet on the
+        # shots their scene list or override selects).
+        if variant == "character" or variant_name:
             try:
                 if (project_manager.load_project(project_id) or {}).get('video_generation_type') == 'r2v':
                     project_manager.sync_shot_video_refs(project_id)
@@ -939,6 +1042,24 @@ async def generate_character_reference(
                 detail=f"Invalid variant '{request.variant}'. Must be 'then', 'now', or 'character'"
             )
 
+        # Validate the sheet-variant target exists before queueing
+        variant_name = (request.variant_name or '').strip() or None
+        if variant_name:
+            story = project_manager.get_story(project_id) or {}
+            characters = story.get('characters') or []
+            if not (0 <= character_index < len(characters)):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Character index {character_index} out of range"
+                )
+            found = any(isinstance(v, dict) and v.get('name') == variant_name
+                        for v in characters[character_index].get('variants') or [])
+            if not found:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Variant '{variant_name}' not found on character '{characters[character_index].get('name')}'"
+                )
+
         generation_service.queue_character_image(
             project_id=project_id,
             character_index=character_index,
@@ -949,6 +1070,7 @@ async def generate_character_reference(
             "status": "queued",
             "character_index": character_index,
             "variant": request.variant,
+            "variant_name": variant_name,
             "message": f"{request.variant.upper()} reference image generation added to queue"
         }
     except HTTPException:
@@ -992,6 +1114,8 @@ async def generate_prop_reference(
             character_index=prop_index,
             generation_type=GenerationType.PROP_IMAGE,
             prompt_override=getattr(request, 'prompt_override', None),
+            template_name=getattr(request, 'template', None),
+            template_values=getattr(request, 'template_values', None),
             image_mode=getattr(request, 'image_mode', None),
             image_workflow=getattr(request, 'image_workflow', None),
             seed=getattr(request, 'seed', None),

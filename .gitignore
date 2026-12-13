@@ -50,3 +50,9 @@ startup_debug.txt
 tmp/
 # TypeScript incremental build cache
 web_ui/frontend/tsconfig.tsbuildinfo
+
+# ZCode local workspace state
+.zcode/
+
+# Drama3 TTS demo outputs (local sample audio, unreferenced by workflows)
+workflow/voice/*.mp3

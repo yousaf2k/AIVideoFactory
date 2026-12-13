@@ -119,6 +119,17 @@ Idea → Story → Scene Graph → Shots (r2v director)
   close-ups), `images/` dir, stored at `characters[].character_reference_image_path`.
   Optional per-character **expression sheet** (6-expression grid) as an identity anchor for
   close-ups.
+- **Character sheet variants** — alternate looks per character (outfits, weapon states),
+  `characters[].variants[]` with `name`/`image_prompt`/`reference_image_path`/`scenes`.
+  A variant **replaces** the base sheet in the character's `<Picture>` slot (never adds one):
+  `sync_shot_video_refs` picks, per shot character — (1) a manual override in
+  `shot.character_variants` (`{character name: variant name}`, editable per shot in the
+  references dialog), (2) else the variant whose `scenes` list contains the shot's scene,
+  (3) else the base sheet. Files version per variant (`shot_000_var_<name>_001.png`);
+  generate/upload/asset-pick accept `variant_name` (API `generate-reference`, `upload-reference`,
+  `use-asset`); `DELETE /characters/{idx}/variants/{name}` removes the entry. The shot planner
+  lists each variant (with its scene assignment) in the STORY CHARACTERS block so shot
+  descriptions match the attached look.
 - **Background sheet** — one environment image per scene (no characters), `backgrounds/`
   dir, `scenes[].background_image_path`.
 - **Prop sheet** — one product-style image per story prop (`props[]` in story.json with
@@ -131,6 +142,39 @@ Idea → Story → Scene Graph → Shots (r2v director)
   "Chi She (Red Snake)") and are canonicalized to the story spelling on the shot. The shot
   planner likewise canonicalizes scene cast strings to story display names before planning,
   so shots come back naming characters exactly as the story cast does.
+
+## Sheet prompt templates
+
+Reference-sheet prompts (character / prop / background) can come from **system prompt
+templates** stored in the committed repo-root `templates/` folder — `Character Sheets/`,
+`Props/`, `Backgrounds/`, plus `Shared/` for reusable fragments. The Reference Style
+(styles.json) dropdown on these generation dialogs is **replaced** by the template system;
+styles.json remains only for the ShotGrid r2v video-batch dropdown.
+
+- **Format**: `.md` files, name = filename stem. Placeholders: `{name}` and `{description}`
+  auto-fill from the character/prop/scene at generation time; `{Field:Name:Value|Name2:Value2}`
+  renders a dropdown where each **Name** is the option label and each **Value** fills the
+  prompt (plain `{field:opt|opt}` options are their own value; any other `{field}` renders a
+  text input). Dropdowns default to their first option's value and include a **None** entry
+  that strips the placeholder; leftover fields are stripped on headless (batch) generation.
+- **`Shared/Styles.md`** is an option-template carrying the migrated styles.json entries as
+  `{Style:<Name>:<full style text>|...}` Name:Value options; templates inline it with
+  `{@Shared/Styles}` (recursive inlining, cycle-safe — same semantics as the asset-template
+  `{@Ref}` composition).
+- **Selection**: the character/prop/background Generate dialogs and the batch-generate image
+  step show a **Sheet Template** dropdown ("Built-in (project default)" + templates); the
+  dialog renders each template's fields for filling and previews the final prompt. The
+  backend `render_sheet_template()` renders the same result server-side (`template` +
+  `template_values` on the generate/queue payloads).
+- **Assets integration**: system templates appear inside the asset **Templates** category as
+  a virtual **Templates → System** sub-tree (`Templates/System/Character Sheets` etc.), browsed
+  and edited with the same text-asset editor as user templates (refs are
+  `sys/{kind}/{name}`, routed to `core/sheet_templates.py` in the assets endpoints). Files are
+  committed to source control and re-read on every call — edits apply without a restart.
+- **Background styles** (legacy): `styles.json` entries also live on as
+  `templates/Shared/Styles.md` (the `{Style:...}` option template above); `styles.json` itself
+  remains only for the ShotGrid r2v video-batch style dropdown (`GET /api/config/styles`,
+  `apply_background_style()` helper still honored by the API).
 
 ## Web API additions
 

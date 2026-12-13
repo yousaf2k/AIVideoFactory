@@ -93,7 +93,7 @@ def _strip_bracket_tags(script):
     return re.sub(r" +", " ", cleaned).strip()
 
 
-def generate_narration_audio(script, output_path, tts_method="local", tts_workflow="default", voice="default"):
+def generate_narration_audio(script, output_path, tts_method="local", tts_workflow="default", voice="default", seed=None):
     """
     Generate narration audio from script using TTS.
 
@@ -103,6 +103,7 @@ def generate_narration_audio(script, output_path, tts_method="local", tts_workfl
         tts_method: TTS method to use ("local", "comfyui", "elevenlabs")
         tts_workflow: Key in config.TTS_WORKFLOWS (if tts_method="comfyui")
         voice: Voice selection (model-dependent)
+        seed: ComfyUI TTS seed (comfyui method only; None = workflow's baked-in seed)
 
     Returns:
         Path to generated audio file, or None if failed
@@ -117,7 +118,7 @@ def generate_narration_audio(script, output_path, tts_method="local", tts_workfl
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
     if tts_method == "comfyui":
-        return _generate_with_comfyui(script, output_path, tts_workflow, voice)
+        return _generate_with_comfyui(script, output_path, tts_workflow, voice, seed=seed)
     elif tts_method == "elevenlabs":
         return _generate_with_elevenlabs(script, output_path, voice)
     else:
@@ -294,7 +295,53 @@ def _clean_script_for_tts(script):
     return script.strip()
 
 
-def _generate_with_comfyui(script, output_path, workflow_name, voice):
+# Inputs that name a voice/speaker on TTS nodes. Exact keys are authoritative;
+# substring matches only run when no exact key exists anywhere in the graph.
+_VOICE_INPUT_KEYS = ("voice", "voice_name", "speaker", "speaker_name", "tts_voice", "tts_model")
+# A string value ending in one of these is a model/asset filename, not a voice
+_MODEL_FILE_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx")
+
+
+def _inject_voice_input(workflow, voice):
+    """Set the selected voice on a TTS workflow's voice-ish string inputs.
+
+    Never writes into values that look like model filenames, so loader nodes
+    (e.g. Drama3Loader's model_name "drama3_...safetensors") survive even
+    though their key contains a pattern word.
+    """
+    voice = (voice or "").strip()
+    if not voice or voice == "default":
+        return
+
+    def _looks_like_model_file(value):
+        return isinstance(value, str) and value.lower().endswith(_MODEL_FILE_EXTS)
+
+    def _try_inject(exact_only):
+        injected = False
+        for node_id, node_data in workflow.items():
+            if not isinstance(node_data, dict) or 'inputs' not in node_data:
+                continue
+            for key, value in list(node_data['inputs'].items()):
+                key_l = str(key).lower()
+                if not isinstance(value, str) or _looks_like_model_file(value):
+                    continue
+                if exact_only:
+                    matched = key_l in _VOICE_INPUT_KEYS
+                else:
+                    # No bare "speaker" here: Drama3's "speakers" input is a
+                    # multi-line mode selector, not a voice name
+                    matched = any(p in key_l for p in ("voice", "tts_model"))
+                if matched:
+                    workflow[node_id]['inputs'][key] = voice
+                    injected = True
+                    logger.info(f"Set voice to '{voice}' in node {node_id}.{key}")
+        return injected
+
+    if not _try_inject(exact_only=True):
+        _try_inject(exact_only=False)
+
+
+def _generate_with_comfyui(script, output_path, workflow_name, voice, seed=None):
     """
     Generate audio using ComfyUI TTS workflow.
 
@@ -303,6 +350,7 @@ def _generate_with_comfyui(script, output_path, workflow_name, voice):
         output_path: Output audio file path
         workflow_name: Key in config.TTS_WORKFLOWS
         voice: Voice model name
+        seed: Seed for the workflow's [seed] node (None = workflow's baked-in seed)
 
     Returns:
         Path to generated audio or None
@@ -347,15 +395,21 @@ def _generate_with_comfyui(script, output_path, workflow_name, voice):
                                 workflow[node_id]['inputs'][key] = script
                                 logger.info(f"Fallback: Injected script into node {node_id}.{key}")
 
-        # Inject voice
-        voice_node_patterns = ['voice', 'model', 'speaker', 'tts_model']
-        for node_id, node_data in workflow.items():
-            if 'inputs' in node_data:
-                for key in node_data['inputs'].keys():
-                    if any(pattern in str(key).lower() for pattern in voice_node_patterns):
-                        if isinstance(node_data['inputs'].get(key), str):
-                            workflow[node_id]['inputs'][key] = voice
-                            logger.info(f"Set voice to '{voice}' in node {node_id}.{key}")
+        # Inject voice — only into inputs that clearly name a voice/speaker.
+        # Values that look like model files (Drama3's "model_name":
+        # "*.safetensors") are never touched, so loader nodes survive.
+        _inject_voice_input(workflow, voice)
+
+        # Sticky seed: written into the workflow's [seed] node (often the same
+        # node as the text input, e.g. Drama3Generate). For Drama3 the seed
+        # picks the voice, so a stable seed reproduces the same voice.
+        if seed is not None:
+            from core.workflow_loader import inject_seed
+            seed_node_id = workflow_config.get("seed_node_id")
+            if inject_seed(workflow, seed_node_id, seed):
+                logger.info(f"TTS seed: {seed} (node {seed_node_id})")
+            else:
+                logger.warning(f"TTS workflow '{workflow_name}' has no seed node; seed {seed} not applied")
 
         # Submit to ComfyUI
         result = submit(workflow)
@@ -488,10 +542,10 @@ def _generate_with_local_tts(script, output_path, voice, max_retries=3):
         return None
 
 
-def generate_scene_narration(project_id, scene_id, text, tts_method=None, tts_workflow=None, voice=None):
+def generate_scene_narration(project_id, scene_id, text, tts_method=None, tts_workflow=None, voice=None, seed=None):
     """
     Generate narration for a single scene with versioning.
-    
+
     Args:
         project_id: Project identifier
         scene_id: 0-based scene ID
@@ -499,7 +553,8 @@ def generate_scene_narration(project_id, scene_id, text, tts_method=None, tts_wo
         tts_method: Optional override for TTS method
         tts_workflow: Optional override for TTS workflow
         voice: Optional override for voice
-        
+        seed: ComfyUI TTS seed (comfyui method only)
+
     Returns:
         Dictionary with status and paths
     """
@@ -539,11 +594,12 @@ def generate_scene_narration(project_id, scene_id, text, tts_method=None, tts_wo
     print(f"\n[NARRATION] Generating Scene {display_index} version {version}...")
     
     generated_path = generate_narration_audio(
-        text, 
-        str(output_path), 
-        tts_method=tts_method, 
-        tts_workflow=tts_workflow, 
-        voice=voice
+        text,
+        str(output_path),
+        tts_method=tts_method,
+        tts_workflow=tts_workflow,
+        voice=voice,
+        seed=seed
     )
     
     if generated_path:
