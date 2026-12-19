@@ -400,7 +400,7 @@ To generate custom scene/set images for the last frame:
    {
      "scenes": [
        {
-         "scene_id": 0,
+         "scene_id": "1",
          "set_prompt": "Dark office with mahogany desk...",
          "scene_image_path": "output/projects/project_xxx/scenes/scene_0.png"
        }

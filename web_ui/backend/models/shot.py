@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any
 import uuid
 import config
+from web_ui.backend.models.scene_id import scene_id_validator
 
 class Shot(BaseModel):
     """Shot model"""
@@ -24,11 +25,15 @@ class Shot(BaseModel):
     video_rendered: bool = Field(default=False, description="Whether video has been rendered")
     video_path: Optional[str] = Field(default=None, description="Path to rendered video")
     video_paths: List[str] = Field(default_factory=list, description="All video paths (for variations)")
-    scene_id: Optional[int] = Field(default=None, description="ID of the scene this shot belongs to")
+    scene_id: Optional[str] = Field(default=None, description="scene_id label of the scene this shot belongs to (text; '1', '2', ... for new projects)")
     character_name: Optional[str] = Field(default=None, description="Human-readable character name")
     scene_name: Optional[str] = Field(default=None, description="Human-readable scene name")
     order_in_scene: Optional[int] = Field(default=0, description="Position within scene (0-based)")
     gemini_mode: Optional[str] = Field(default=config.GEMINIWEB_DEFAULT_MODE, description="Gemini model mode (Fast/Thinking/Pro)")
+
+    # Legacy projects store scene_id as a plain number — coerce to text so
+    # joins against story.json compare strings on both sides
+    _coerce_scene = scene_id_validator('scene_id')
 
     # FLFI2V mode fields
     is_flfi2v: bool = Field(default=False, description="Whether this shot uses FLFI2V (first/last frame image to video)")
@@ -103,7 +108,7 @@ class UpdateShotRequest(BaseModel):
     prompt_type: Optional[str] = None
     camera: Optional[str] = None
     narration: Optional[str] = None
-    scene_id: Optional[int] = None
+    scene_id: Optional[str] = None
     gemini_mode: Optional[str] = None
     # FLFI2V fields
     then_image_prompt: Optional[str] = None
@@ -117,6 +122,9 @@ class UpdateShotRequest(BaseModel):
     video_seed: Optional[int] = None
     soundfx_seed: Optional[int] = None
     music_seed: Optional[int] = None
+
+    # Legacy callers may send the scene_id as a number — coerce to text
+    _coerce_scene = scene_id_validator('scene_id')
 
 
 class UpdateShotSettingsRequest(BaseModel):
@@ -208,7 +216,7 @@ class ReplanShotsRequest(BaseModel):
     max_shots: Optional[int] = Field(default=None, description="Maximum shots to generate")
     shots_director: str = Field(default="default", description="Shots director to use")
     max_shot_duration: Optional[float] = Field(default=None, description="Max duration of a single shot in seconds (1-15); falls back to the project's setting when omitted")
-    scene_id: Optional[int] = Field(default=None, description="Re-plan only this scene's shots; omitted re-plans the whole story")
+    scene_id: Optional[str] = Field(default=None, description="Re-plan only this scene's shots (scene_id label from story.json); omitted re-plans the whole story")
 
     @field_validator("max_shot_duration")
     @classmethod
@@ -222,6 +230,9 @@ class ReplanShotsRequest(BaseModel):
         if not (1 <= v <= 15):
             raise ValueError("max_shot_duration must be between 1 and 15 seconds")
         return v
+
+    # Legacy callers may send the scene_id as a number — coerce to text
+    _coerce_scene = scene_id_validator('scene_id')
 
 
 class SelectImageRequest(BaseModel):

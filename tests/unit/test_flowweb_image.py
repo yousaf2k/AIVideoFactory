@@ -473,6 +473,116 @@ def test_wait_skips_tile_claimed_by_sibling(tmp_path, monkeypatch):
     assert got is None  # kept waiting, never saved the (claimed) tile
 
 
+def test_generic_sheet_label_never_cross_claims():
+    """Parallel character sheets share all boilerplate, so Flow's generic
+    summaries ('Character reference sheet creation', '... character
+    reference ...') score 0.67-0.75 for EVERY worker. A label without at
+    least one content word must never be claimed via prompt-match
+    (regression: Nazir's worker downloaded Baala's sheet)."""
+    prompt = ("Pixar animation style, create a professional character reference "
+              "sheet for an old Punjabi landlord Chaudhry Nazir, 8 views")
+    generic = {'src': 'x', 'w': 1600, 'h': 900, 'label': 'Character reference sheet creation'}
+    businesswoman = {'src': 'y', 'w': 1600, 'h': 900, 'label': 'Businesswoman character reference'}
+    own = {'src': 'z', 'w': 1600, 'h': 900, 'label': 'Chaudhry Nazir character reference'}
+    assert fsub._pick_own_candidate([generic], prompt) is None
+    assert fsub._pick_own_candidate([businesswoman], prompt) is None
+    assert fsub._pick_own_candidate([own], prompt)['src'] == 'z'
+
+
+def test_busy_match_does_not_shrink_the_deadline(tmp_path, monkeypatch):
+    """The queued placeholder (label = full prompt) matches at ~1.0 right
+    after submit; the extend branch must never REPLACE the nominal timeout
+    with a rolling now+60 window (regression: 300s waits ended after ~87s)."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    clock = _install_clock(monkeypatch, start=1000.0)
+    own_busy = {'src': '', 'w': 0, 'h': 0, 'label': 'lighthouse on a cliff during a storm'}
+    results = [{'ready': [], 'busy': [own_busy], 'failedCount': 0}] * 4         + [{'ready': [], 'busy': [], 'failedCount': 0}] * 40
+    got = fsub._wait_for_new_image(
+        _wait_page(results), [], PROMPT, 30, workspace_key='ws',
+        output_path=str(tmp_path / 'x.png'))
+    assert got is None
+    # With the shrink bug the wait rolled to last-busy-poll+60 (~72s+); fixed
+    # behaviour ends at the nominal 30s timeout.
+    assert (clock.t - 1000.0) < 40
+
+
+def test_placeholder_transition_attributes_own_tile(tmp_path, monkeypatch):
+    """Our queued tile carries the FULL prompt as its label. When it vanishes
+    and exactly one new tile appears, that tile is ours even if its label is
+    generic (regression: Baala's generic-labelled sheet never downloaded)."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    _install_clock(monkeypatch, start=2000.0)
+    placeholder = {'src': '', 'w': 0, 'h': 0, 'label': PROMPT}
+    generic_tile = {'src': 'https://flow.google.com/asb/xyz', 'w': 1600, 'h': 900,
+                    'label': 'Character reference sheet creation'}
+    results = [
+        {'ready': [], 'busy': [dict(placeholder)], 'failedCount': 0},
+        {'ready': [], 'busy': [dict(placeholder)], 'failedCount': 0},
+        {'ready': [dict(generic_tile)], 'busy': [], 'failedCount': 0},
+    ]
+    with mock.patch.object(fsub, '_other_workers_active', return_value=True):
+        got = fsub._wait_for_new_image(
+            _wait_page(results), [], PROMPT, 60, workspace_key='ws',
+            output_path=str(tmp_path / 'x.png'))
+    assert got and got['src'] == generic_tile['src']
+
+
+def test_placeholder_transition_ambiguous_keeps_waiting(tmp_path, monkeypatch):
+    """Two tiles appearing around the transition is ambiguous — never guess."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    clock = _install_clock(monkeypatch, start=2000.0)
+    placeholder = {'src': '', 'w': 0, 'h': 0, 'label': PROMPT}
+    tile_a = {'src': 'https://flow.google.com/asb/a1', 'w': 1600, 'h': 900,
+              'label': 'Character reference sheet creation'}
+    tile_b = {'src': 'https://flow.google.com/asb/b2', 'w': 1600, 'h': 900,
+              'label': 'Character reference sheet drawing'}
+    results = [
+        {'ready': [], 'busy': [dict(placeholder)], 'failedCount': 0},
+        {'ready': [dict(tile_a), dict(tile_b)], 'busy': [], 'failedCount': 0},
+    ]
+    with mock.patch.object(fsub, '_other_workers_active', return_value=True):
+        got = fsub._wait_for_new_image(
+            _wait_page(results), [], PROMPT, 20, workspace_key='ws',
+            output_path=str(tmp_path / 'x.png'))
+    assert got is None
+    import json, os
+    if os.path.exists(fsub._tile_claims_path()):
+        claims = json.load(open(fsub._tile_claims_path(), encoding='utf-8'))
+        assert 'https://flow.google.com/asb/a1' not in claims
+        assert 'https://flow.google.com/asb/b2' not in claims
+
+
+def test_wait_aborts_on_new_usage_limit_failure(tmp_path, monkeypatch):
+    """A NEW 'reached your usage limit' failure card aborts the wait fast:
+    Flow refused the generation (nothing was charged), so waiting out the
+    full timeout would only burn minutes before the same-wall retry."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    _install_clock(monkeypatch)
+    results = [
+        {'ready': [], 'busy': [], 'failedCount': 1},  # old card, before submit
+        {'ready': [], 'busy': [], 'failedCount': 2},  # NEW failure card
+    ]
+    got = fsub._wait_for_new_image(
+        _wait_page(results), [], PROMPT, 60, failed_before=1,
+        workspace_key='ws', output_path=str(tmp_path / 'x.png'))
+    assert got and got.get('failed')
+    assert not (tmp_path / 'x.png').exists()
+
+
+def test_wait_ignores_pre_existing_failure_cards(tmp_path, monkeypatch):
+    """Failure cards that existed before submit (failedCount == failed_before)
+    belong to older runs and must not abort the wait."""
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(tmp_path))
+    _install_clock(monkeypatch, start=1100.0)
+    own = {'src': 'https://flow.google.com/asb/new?x=1', 'w': 1024, 'h': 576,
+           'label': 'lighthouse on a cliff during a storm'}
+    results = [{'ready': [own], 'busy': [], 'failedCount': 3}] * 3
+    got = fsub._wait_for_new_image(
+        _wait_page(results), [], PROMPT, 30, failed_before=3,
+        workspace_key='ws', output_path=str(tmp_path / 'own.png'))
+    assert got and got.get('src') == own['src']
+
+
 def test_wait_extends_while_own_tile_is_busy(tmp_path, monkeypatch):
     """Queued generation: a busy tile matching our prompt extends the wait past
     FLOWWEB_TIMEOUT instead of giving up (and falling into the timeout

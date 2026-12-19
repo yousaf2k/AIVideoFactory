@@ -10,7 +10,9 @@ Placeholders:
 - `{name}` / `{description}` auto-fill from the generation context.
 - `{field:option|option}` and plain `{field}` are user-fillable — the generate
   dialog renders them as inputs; headless paths fill from template values and
-  strip anything left over.
+  strip anything left over. A placeholder may span multiple lines (options on
+  their own lines read better in the editor); interior whitespace is folded
+  when the options are parsed.
 - `{@Shared/Styles}` style references are inlined server-side on read
   (recursive, cycle-safe; unresolved references stay literal).
 
@@ -46,9 +48,11 @@ DEFAULT_TEMPLATES = {
 MAX_INLINE_DEPTH = 8
 _INLINE_REF_RE = re.compile(r"\{@([^{}\n]+?)\}")
 # A placeholder field: {name}, {Style:option|option}, {shot_type:wide|medium}...
-_FIELD_RE = re.compile(r"\{([^{}\n]+?)\}")
+# The body may span multiple lines (pretty-printed option lists); only a
+# closing/unopened brace ends it.
+_FIELD_RE = re.compile(r"\{([^{}]+?)\}")
 # Leftover single-brace placeholders that no one filled (headless render)
-_LEFTOVER_FIELD_RE = re.compile(r"\{[^{}\n]+?\}")
+_LEFTOVER_FIELD_RE = re.compile(r"\{[^{}]+?\}")
 
 
 def _resolve_kind(kind: str) -> str:
@@ -195,10 +199,11 @@ def render_sheet_template(kind: str, name: str,
             # Dropdown placeholder {Field:Name1:Value1|Name2:Value2} — options
             # are "Name:Value" pairs (the name renders in the dropdown, the
             # value is what fills the prompt). Plain options (no inner colon)
-            # are their own value.
+            # are their own value. Newlines inside the body are formatting —
+            # folded away so multi-line option lists parse like single-line.
             options = []
             for opt in body[colon + 1:].split("|"):
-                opt = opt.strip()
+                opt = " ".join(opt.split())
                 if not opt:
                     continue
                 c = opt.find(":")

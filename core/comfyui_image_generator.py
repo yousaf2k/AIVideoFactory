@@ -192,6 +192,10 @@ def generate_image_comfyui(prompt: str, output_path: str, negative_prompt: str =
                     if "noise_seed" in node_data.get("inputs", {}):
                         api_format[node_id]["inputs"]["noise_seed"] = seed
 
+        # Per-workflow saved Steps override (workflow_steps.json)
+        from core.workflow_steps import apply_saved_steps
+        apply_saved_steps(api_format, workflow_config, 'image', workflow_name)
+
         # Set output filename for SaveImage node using workflow-specific node ID
         actual_prefix = ""
         if save_node_id and save_node_id in api_format:

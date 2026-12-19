@@ -37,6 +37,7 @@ class GenerateCharacterReferenceRequest(BaseModel):
     gemini_model: Optional[str] = None
     gemini_thinking: Optional[str] = None
     background_style: Optional[str] = Field(default=None, description="Named-style text (styles.json) appended to the sheet prompt")
+    flow_model: Optional[str] = Field(default=None, description="Exact Flow model picker value (mode 'flow' image generations)")
 
 
 def _apply_character_ref_path(character: dict, variant: str, variant_name: Optional[str], relative_path: str) -> None:
@@ -52,6 +53,7 @@ def _apply_character_ref_path(character: dict, variant: str, variant_name: Optio
 from web_ui.backend.services.project_service import ProjectService
 from web_ui.backend.services.generation_service import get_generation_service
 from core.story_engine import build_story, normalize_scene_ids
+from core.scene_ids import scene_file_tag
 from core.project_manager import ProjectManager
 
 logger = logging.getLogger(__name__)
@@ -63,8 +65,17 @@ project_manager = ProjectManager()
 generation_service = get_generation_service()
 
 
+def _find_scene(scenes, scene_id):
+    """Find a scene by its scene_id label (text compare; scene_id is an
+    opaque '1'/'2'/... string for new projects, legacy numbers otherwise)."""
+    for scene in scenes:
+        if isinstance(scene, dict) and str(scene.get('scene_id')) == str(scene_id):
+            return scene
+    return None
+
+
 @router.post("/scenes/{scene_id}/generate-narration")
-async def generate_scene_narration(project_id: str, scene_id: int, request: GenerateSceneNarrationRequest):
+async def generate_scene_narration(project_id: str, scene_id: str, request: GenerateSceneNarrationRequest):
     """Generate narration for a single scene"""
     try:
         # Start background task
@@ -85,7 +96,7 @@ async def generate_scene_narration(project_id: str, scene_id: int, request: Gene
 
 
 @router.post("/scenes/{scene_id}/generate-music")
-async def generate_scene_music(project_id: str, scene_id: int, request: GenerateSceneMusicRequest):
+async def generate_scene_music(project_id: str, scene_id: str, request: GenerateSceneMusicRequest):
     """Queue music generation for a single scene (visible in the queue panel)"""
     try:
         result = generation_service.add_scene_music_to_queue(project_id, scene_id, request)
@@ -101,25 +112,24 @@ async def generate_scene_music(project_id: str, scene_id: int, request: Generate
 
 
 @router.post("/scenes/{scene_id}/upload-music")
-async def upload_scene_music(project_id: str, scene_id: int, file: UploadFile = File(...)):
+async def upload_scene_music(project_id: str, scene_id: str, file: UploadFile = File(...)):
     """Upload a music file for a scene (fallback when generation is unavailable)"""
     try:
-        # Validate scene index
+        # Validate the scene exists (by scene_id label)
         story = project_manager.get_story(project_id)
         scenes = (story or {}).get('scenes', [])
-        if scene_id < 0 or scene_id >= len(scenes):
+        if _find_scene(scenes, scene_id) is None:
             raise HTTPException(status_code=404, detail=f"Scene {scene_id} not found")
 
-        display_index = scene_id + 1
+        display_index = scene_file_tag(scene_id)
         content = await file.read()
         abs_path, rel_path = generation_service.save_uploaded_music(
             project_id, 'scene', display_index, file.filename, content)
 
         def set_scene_music(story_data):
-            scenes_now = story_data.get('scenes', [])
-            if scene_id < 0 or scene_id >= len(scenes_now):
-                raise ValueError(f"Scene index {scene_id} out of range")
-            scene = scenes_now[scene_id]
+            scene = _find_scene(story_data.get('scenes', []), scene_id)
+            if scene is None:
+                raise ValueError(f"Scene {scene_id} not found")
             scene['music_path'] = rel_path
             scene['music_generated'] = True
             music_paths = scene.get('music_paths')
@@ -145,7 +155,7 @@ async def upload_scene_music(project_id: str, scene_id: int, file: UploadFile = 
 
 
 @router.delete("/scenes/{scene_id}/music")
-async def delete_scene_music(project_id: str, scene_id: int):
+async def delete_scene_music(project_id: str, scene_id: str):
     """Delete the scene's music (active + all variations)"""
     try:
         project_dir = project_manager.get_project_dir(project_id)
@@ -154,10 +164,9 @@ async def delete_scene_music(project_id: str, scene_id: int):
             story_data = json.load(f)
 
         scenes = story_data.get('scenes', [])
-        if scene_id < 0 or scene_id >= len(scenes):
-            raise ValueError(f"Scene index {scene_id} out of range")
-
-        scene = scenes[scene_id]
+        scene = _find_scene(scenes, scene_id)
+        if scene is None:
+            raise ValueError(f"Scene {scene_id} not found in story")
 
         # Collect every music file referenced by the scene
         rel_paths = list(scene.get('music_paths', []))
@@ -182,11 +191,11 @@ async def delete_scene_music(project_id: str, scene_id: int):
 
         # Clear the music refs on the FRESH story under the project lock
         def clear_scene_music(current_story):
-            current_scenes = current_story.get('scenes', [])
-            if 0 <= scene_id < len(current_scenes):
-                current_scenes[scene_id].pop('music_path', None)
-                current_scenes[scene_id].pop('music_paths', None)
-                current_scenes[scene_id].pop('music_generated', None)
+            scene = _find_scene(current_story.get('scenes', []), scene_id)
+            if scene is not None:
+                scene.pop('music_path', None)
+                scene.pop('music_paths', None)
+                scene.pop('music_generated', None)
 
         project_manager.update_story_safely(project_id, clear_scene_music)
 
@@ -229,7 +238,7 @@ async def batch_generate_narration(project_id: str, request: BatchGenerateNarrat
 
 
 @router.post("/scenes/{scene_id}/cancel-narration")
-async def cancel_scene_narration(project_id: str, scene_id: int):
+async def cancel_scene_narration(project_id: str, scene_id: str):
     """Cancel narration generation for a scene"""
     try:
         generation_service.cancel_scene_narration(project_id, scene_id)
@@ -243,7 +252,7 @@ async def cancel_scene_narration(project_id: str, scene_id: int):
 
 
 @router.delete("/scenes/{scene_id}/narration")
-async def delete_scene_narration(project_id: str, scene_id: int):
+async def delete_scene_narration(project_id: str, scene_id: str):
     """Delete the generated narration audio for a scene (active + all variations)"""
     try:
         project_dir = project_manager.get_project_dir(project_id)
@@ -252,10 +261,9 @@ async def delete_scene_narration(project_id: str, scene_id: int):
             story_data = json.load(f)
 
         scenes = story_data.get('scenes', [])
-        if scene_id < 0 or scene_id >= len(scenes):
-            raise ValueError(f"Scene index {scene_id} out of range")
-
-        scene = scenes[scene_id]
+        scene = _find_scene(scenes, scene_id)
+        if scene is None:
+            raise ValueError(f"Scene {scene_id} not found in story")
 
         # Collect every narration file referenced by the scene
         rel_paths = list(scene.get('narration_paths', []))
@@ -276,10 +284,10 @@ async def delete_scene_narration(project_id: str, scene_id: int):
 
         # Clear the narration refs on the FRESH story under the project lock
         def clear_scene_narration(current_story):
-            current_scenes = current_story.get('scenes', [])
-            if 0 <= scene_id < len(current_scenes):
-                current_scenes[scene_id].pop('narration_path', None)
-                current_scenes[scene_id].pop('narration_paths', None)
+            scene = _find_scene(current_story.get('scenes', []), scene_id)
+            if scene is not None:
+                scene.pop('narration_path', None)
+                scene.pop('narration_paths', None)
 
         story_data = project_manager.update_story_safely(project_id, clear_scene_narration) or story_data
 
@@ -305,7 +313,7 @@ async def delete_scene_narration(project_id: str, scene_id: int):
 
 
 @router.post("/scenes/{scene_id}/select-narration")
-async def select_scene_narration(project_id: str, scene_id: int, request: SelectSceneNarrationRequest):
+async def select_scene_narration(project_id: str, scene_id: str, request: SelectSceneNarrationRequest):
     """Select the active narration variation for a scene"""
     try:
         # Load story
@@ -313,22 +321,21 @@ async def select_scene_narration(project_id: str, scene_id: int, request: Select
         story_path = os.path.join(project_dir, "story.json")
         with open(story_path, 'r', encoding='utf-8') as f:
             story_data = json.load(f)
-        
+
         scenes = story_data.get('scenes', [])
-        if scene_id < 0 or scene_id >= len(scenes):
-            raise ValueError(f"Scene index {scene_id} out of range")
-        
-        scene = scenes[scene_id]
-        
+        scene = _find_scene(scenes, scene_id)
+        if scene is None:
+            raise ValueError(f"Scene {scene_id} not found in story")
+
         # Verify the path exists in narration_paths
         if 'narration_paths' not in scene or request.narration_path not in scene['narration_paths']:
             raise ValueError("Narration path not found in variations")
 
         # Update active path on the FRESH story under the project lock
         def select_scene_narration(current_story):
-            current_scenes = current_story.get('scenes', [])
-            if 0 <= scene_id < len(current_scenes):
-                current_scenes[scene_id]['narration_path'] = request.narration_path
+            target = _find_scene(current_story.get('scenes', []), scene_id)
+            if target is not None:
+                target['narration_path'] = request.narration_path
 
         story_data = project_manager.update_story_safely(project_id, select_scene_narration) or story_data
         
@@ -906,7 +913,7 @@ class UseSceneAssetRequest(BaseModel):
 @router.post("/scenes/{scene_id}/use-asset-background")
 async def use_asset_as_scene_background(
     project_id: str,
-    scene_id: int,
+    scene_id: str,
     request: UseSceneAssetRequest
 ):
     """
@@ -1366,7 +1373,7 @@ async def use_asset_as_prop_reference(
 @router.post("/scenes/{scene_id}/upload-background")
 async def upload_scene_background(
     project_id: str,
-    scene_id: int,
+    scene_id: str,
     file: UploadFile = File(...)
 ):
     """
@@ -1481,7 +1488,7 @@ async def upload_scene_background(
 
 
 @router.post("/scenes/{scene_id}/generate-background")
-async def generate_scene_background(project_id: str, scene_id: int, request: BackgroundGenerationRequest):
+async def generate_scene_background(project_id: str, scene_id: str, request: BackgroundGenerationRequest):
     """
     Generate background image for a scene using AI
 

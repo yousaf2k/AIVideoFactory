@@ -10,17 +10,28 @@ Usage:
 
 Exit code 0 + prints "SUCCESS:<path>" on success, exit code 1 + "FAILED".
 
-Flow automation contract (https://flow.google.com/):
-1. Project handling mirrors the GeminiWeb chat registry: the project-title ->
-   project-URL registry (output/flow_project_registry.json) is consulted first;
-   otherwise the Flow home page is searched for a project card with the title
-   (click to open); otherwise a new project is created via "New project".
-   Newly created/opened project URLs are registered for future runs.
-2. Generation settings live in the settings popover of the prompt bar
+Flow automation contract (https://flow.google.com/, verified live 2026-12-15):
+1. The Flow home page is a unified "What should we create?" prompt page;
+   projects live under its "Projects" tab (grid of a[href*="/project"] cards
+   plus the "New project" button). Project handling mirrors the GeminiWeb chat
+   registry: the project-title -> project-URL registry
+   (output/flow_project_registry.json) is consulted first; otherwise the
+   Projects tab is searched for a card with the title (click to open);
+   otherwise a new project is created via that tab's "New project" button.
+   Newly created/opened project URLs are registered for future runs. A
+   redirect to /about or accounts.google.com means the Google login is gone —
+   the run fails with a clear message instead of timing out.
+2. Each project has a per-project "Flow Agent" toggle in the prompt bar. When
+   the agent is ON, the prompt bar is the agent chat (settings popover gone,
+   generations follow the agent's own Image/Video defaults and ignore the
+   requested aspect ratio/model/outputs). The automation therefore CLOSES the
+   agent side panel (right panel, aria 'Close') and turns the agent OFF
+   (button[aria-label="Flow Agent"], aria-pressed true) before generating —
+   that restores the classic prompt bar with the 'settings trigger' chip.
+3. Generation settings live in the settings popover behind that chip
    (Image/Video tabs, aspect ratio, model, outputs per prompt). Every setting
    is only touched when its current value differs from the requested one —
    the picker state is read first ("already selected -> skip" to save time).
-3. Agent mode is NEVER toggled: it stays at its default (off).
 4. Reference images (ingredients) are attached through the '+' add-media
    panel: Flow does not keep local file names, so a known asset is matched
    by its registered reference name (asset registry label) and confirmed
@@ -673,20 +684,86 @@ def _open_project_by_url(page, project_url: str) -> bool:
     return False
 
 
+# ── Flow home page navigation (post-2026-12 redesign) ────────────────────────
+# The home page is the unified prompt page ("Hi ...! What should we create?");
+# projects live under its "Projects" tab pill (role=tab, home-tab-pill class).
+
+def _in_flow_app(page) -> bool:
+    """True when the browser shows the logged-in Flow app (not the /about
+    landing page and not a Google sign-in wall)."""
+    try:
+        url = page.url or ''
+        if 'accounts.google.com' in url:
+            return False
+        if 'flow.google.com' not in url:
+            return False
+        if '/about' in url:
+            # Logged-in users can still reach the marketing page; the app is
+            # one "Create with Google Flow" click away.
+            try:
+                btn = page.locator('button:has-text("Create with Google Flow")').first
+                if btn.is_visible(timeout=3000):
+                    btn.click()
+                    time.sleep(8)
+            except Exception:
+                pass
+            url = page.url or ''
+            return ('flow.google.com' in url and 'accounts.google.com' not in url
+                    and '/about' not in url)
+        return True
+    except Exception:
+        return False
+
+
+def _login_lost_message() -> str:
+    profile = getattr(config, 'GEMINIWEB_CHROME_PROFILE', 'output profile')
+    return ("Google login is missing in the Flow browser profile. Open the "
+            f"automation browser once and sign in (profile: {profile}); "
+            "the session persists for later runs.")
+
+
+def _go_to_projects_tab(page, timeout_s: int = 15) -> bool:
+    """From the Flow home page, switch to the 'Projects' tab so project cards
+    and the 'New project' button are rendered."""
+    if page.locator('a[href*="/project"], .projects-grid-new-project-button').count():
+        return True  # already on the projects grid
+    try:
+        tab = page.locator('button[role="tab"]:has-text("Projects")').first
+        if not tab.is_visible(timeout=8000):
+            raise RuntimeError("Projects tab pill not visible")
+        tab.click()
+    except Exception as e:
+        logger.debug(f"Projects tab click failed: {e}")
+        # Fallback: the tab label text
+        try:
+            page.get_by_text("Projects", exact=True).first.click()
+        except Exception as e2:
+            logger.warning(f"Could not open the Flow Projects tab ({e}/{e2})")
+            return False
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            if page.locator('.projects-grid-new-project-button, a[href*="/project"]').count():
+                return True
+        except Exception:
+            pass
+        time.sleep(1)
+    logger.warning("Projects grid did not render after opening the Projects tab")
+    return False
+
+
 def _open_existing_project_card(page, project_title: str) -> bool:
-    """On the Flow home page, find the project card titled project_title and
-    click it (requirement: open existing projects by clicking)."""
+    """On the Flow home page's Projects tab, find the project card titled
+    project_title and click it (requirement: open existing projects by
+    clicking). Cards are a[href*="/project"] anchors with the title text."""
     target = _normalize_text(project_title)
     if not target:
         return False
 
-    # Give the project grid a moment to render
-    try:
-        page.wait_for_selector('text="New project"', timeout=10000, state='visible')
-    except Exception:
-        pass
+    if not _go_to_projects_tab(page):
+        return False
 
-    candidates = page.locator(f'text="{project_title}"')
+    candidates = page.locator('a[href*="/project"]')
     try:
         count = candidates.count()
     except Exception:
@@ -699,7 +776,7 @@ def _open_existing_project_card(page, project_title: str) -> bool:
         except Exception:
             count = 0
 
-    for i in range(min(count, 10)):
+    for i in range(min(count, 15)):
         try:
             el = candidates.nth(i)
             if not el.is_visible():
@@ -722,12 +799,17 @@ def _open_existing_project_card(page, project_title: str) -> bool:
 
 
 def _create_new_project(page, project_title: str) -> bool:
-    """Click 'New project' on the Flow home page and wait for the project
-    editor. The project is renamed to project_title (Flow defaults to names
-    like 'Oct 16 - 12:57') and the URL registered under project_title."""
+    """Click 'New project' on the Flow home page's Projects tab and wait for
+    the project editor. The project is renamed to project_title (Flow
+    defaults to names like 'Oct 16 - 12:57') and the URL registered under
+    project_title."""
     logger.info("Creating a new Flow project...")
+    if not _go_to_projects_tab(page):
+        return False
+
     clicked = False
     for sel in (
+        '.projects-grid-new-project-button',
         'button:has-text("New project")',
         'a:has-text("New project")',
         'div[role="button"]:has-text("New project")',
@@ -742,7 +824,7 @@ def _create_new_project(page, project_title: str) -> bool:
         except Exception:
             continue
     if not clicked:
-        logger.error("'New project' button not found on Flow home page")
+        logger.error("'New project' button not found on the Flow Projects tab")
         return False
 
     # Wait for the project editor to open (URL gains /project/<id>)
@@ -762,8 +844,11 @@ def _create_new_project(page, project_title: str) -> bool:
 
 
 # Flow's header project-name input (top-left corner). New projects default to
-# timestamp names like 'Oct 16 - 12:57'.
+# timestamp names like 'Oct 16 - 12:57'. In the 2026-12 UI the name is text;
+# renaming goes through the header 'More options for the project' menu ->
+# 'Rename' dialog.
 _PROJECT_NAME_INPUT_SEL = 'input[aria-label="Editable text"]'
+_PROJECT_OPTIONS_SEL = 'button[aria-label="More options for the project"]'
 _AUTO_NAME_RE = re.compile(r'^[a-z]{3} \d{1,2} - \d{1,2}:\d{2}$', re.IGNORECASE)
 
 
@@ -778,56 +863,150 @@ def _read_project_name(page) -> Optional[str]:
         return None
 
 
-def _rename_flow_project(page, project_title: str, only_auto_names: bool = False) -> bool:
-    """Set the header project name (top-left corner) to project_title.
+def _close_rename_dialog(page) -> None:
+    for _ in range(2):
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+        time.sleep(0.8)
+    _close_stray_overlays(page, max_presses=2)
 
-    only_auto_names=True only renames when the current name is one of Flow's
-    auto-generated timestamp names ('Oct 16 - 12:57'), so user-chosen names
-    are never overwritten on later runs."""
+
+def _open_rename_dialog(page) -> Optional[str]:
+    """Open the header project menu's 'Rename' dialog. Returns the current
+    project name from the dialog input (None when unavailable). The dialog is
+    left open for the caller to fill."""
+    try:
+        btn = page.locator(_PROJECT_OPTIONS_SEL).first
+        if not btn.is_visible(timeout=6000):
+            return None
+        btn.click()
+        time.sleep(1.2)
+        item = page.locator(
+            '[role="menuitem"]:has-text("Rename"), '
+            '.cdk-overlay-container button:has-text("Rename"), '
+            '.mat-mdc-menu-panel :text("Rename")'
+        ).first
+        if not item.is_visible(timeout=5000):
+            page.keyboard.press("Escape")
+            return None
+        item.click()
+        time.sleep(1.5)
+        for sel in ('[role="dialog"] input[type="text"]', '[role="dialog"] input',
+                    '.cdk-overlay-pane input', 'dialog input', _PROJECT_NAME_INPUT_SEL):
+            try:
+                inp = page.locator(sel).first
+                if inp.is_visible(timeout=2500):
+                    return (inp.input_value() or '').strip() or ''
+            except Exception:
+                continue
+        page.keyboard.press("Escape")
+    except Exception as e:
+        logger.debug(f"Rename dialog open failed: {e}")
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+    return None
+
+
+def _rename_flow_project(page, project_title: str, only_auto_names: bool = False) -> bool:
+    """Set the Flow project name to project_title.
+
+    Two UIs are supported: the legacy header input (input[aria-label='Editable
+    text']) and the 2026-12 flow (header 'More options for the project' menu
+    -> 'Rename' dialog). only_auto_names=True only renames when the current
+    name is one of Flow's auto-generated timestamp names ('Oct 16 - 12:57'),
+    so user-chosen names are never overwritten on later runs."""
     if not project_title:
         return False
-    try:
-        current = _read_project_name(page)
-        if current is None:
-            logger.debug("Project name input not found; skipping rename")
+
+    # ── Legacy header-input path ──
+    current = _read_project_name(page)
+    if current is not None:
+        try:
+            if current == project_title:
+                logger.debug(f"Flow project already named '{project_title}'")
+                return True
+            if only_auto_names and not _AUTO_NAME_RE.match(current):
+                logger.debug(f"Keeping user-set Flow project name '{current}'")
+                return False
+            loc = page.locator(_PROJECT_NAME_INPUT_SEL).first
+            loc.wait_for(state='visible', timeout=8000)
+            loc.click()
+            loc.fill(project_title)
+            page.keyboard.press('Enter')
+            time.sleep(1.5)
+            try:
+                box = page.query_selector('div[contenteditable="true"]')
+                if box:
+                    box.click(position={"x": 5, "y": 5})
+            except Exception:
+                page.keyboard.press('Escape')
+            time.sleep(1)
+            verified = _read_project_name(page)
+            if verified == project_title:
+                logger.info(f"Renamed Flow project to '{project_title}'")
+                return True
+            logger.warning(f"Flow project rename did not verify (shows '{verified}')")
             return False
-        if current == project_title:
+        except Exception as e:
+            logger.debug(f"Legacy project rename failed: {e}")
+
+    # ── 2026-12 path: header menu -> Rename dialog ──
+    current = _open_rename_dialog(page)
+    if current is None:
+        logger.debug("No rename surface found; skipping rename")
+        return False
+    try:
+        if (current or '').strip() == project_title:
             logger.debug(f"Flow project already named '{project_title}'")
             return True
-        if only_auto_names and not _AUTO_NAME_RE.match(current):
+        if only_auto_names and not _AUTO_NAME_RE.match(current or ''):
             logger.debug(f"Keeping user-set Flow project name '{current}'")
             return False
 
-        loc = page.locator(_PROJECT_NAME_INPUT_SEL).first
-        loc.wait_for(state='visible', timeout=8000)
-        loc.click()
-        loc.fill(project_title)
+        inp = page.locator('[role="dialog"] input, .cdk-overlay-pane input, '
+                           'dialog input').first
+        inp.click(timeout=5000)
+        inp.fill(project_title)
+        time.sleep(0.3)
         page.keyboard.press('Enter')
-        time.sleep(1.5)
-        # Blur so the editor commits the change
-        try:
-            box = page.query_selector('div[contenteditable="true"]')
-            if box:
-                box.click(position={"x": 5, "y": 5})
-        except Exception:
-            page.keyboard.press('Escape')
-        time.sleep(1)
-
-        verified = _read_project_name(page)
-        if verified == project_title:
-            logger.info(f"Renamed Flow project to '{project_title}'")
-            return True
-        logger.warning(f"Flow project rename did not verify (shows '{verified}')")
-        return False
+        time.sleep(1.2)
+        # The dialog may stay open behind a confirm button
+        for text in ("Save", "Confirm", "Rename", "Done", "OK"):
+            try:
+                b = page.locator(f'[role="dialog"] button:has-text("{text}"), '
+                                 f'.cdk-overlay-pane button:has-text("{text}")').first
+                if b.is_visible(timeout=1500):
+                    b.click()
+                    time.sleep(1)
+                    break
+            except Exception:
+                continue
     except Exception as e:
-        logger.debug(f"Flow project rename failed: {e}")
-        return False
+        logger.debug(f"Dialog rename failed: {e}")
+    finally:
+        _close_rename_dialog(page)
+
+    # Verify by reopening the dialog and reading the input value
+    verified = _open_rename_dialog(page)
+    ok = verified is not None and (verified or '').strip() == project_title
+    if verified is not None:
+        _close_rename_dialog(page)
+    if ok:
+        logger.info(f"Renamed Flow project to '{project_title}'")
+    else:
+        logger.warning(f"Flow project rename did not verify (shows '{verified}')")
+    return ok
 
 
 def _ensure_flow_project(page, project_title: str) -> bool:
     """1. Open registered project URL. 2. Click the existing project card on
-    the home page. 3. Create a new project. Returns True when a project with
-    a usable prompt bar is open. Empty titles share DEFAULT_WORKSPACE_KEY."""
+    the home page's Projects tab. 3. Create a new project. Returns True when
+    a project with a usable prompt bar is open. Empty titles share
+    DEFAULT_WORKSPACE_KEY."""
     flow_url = getattr(config, 'FLOWWEB_URL', 'https://flow.google.com/')
     project_title = project_title or DEFAULT_WORKSPACE_KEY
 
@@ -845,11 +1024,101 @@ def _ensure_flow_project(page, project_title: str) -> bool:
     time.sleep(6)
     _dismiss_overlays(page)
 
+    if not _in_flow_app(page):
+        logger.error(_login_lost_message())
+        return False
+
     if _open_existing_project_card(page, project_title):
         logger.info(f"Opened existing Flow project '{project_title}' by clicking its card")
         return True
 
     return _create_new_project(page, project_title)
+
+
+# ── Flow Agent mode (per-project toggle) ─────────────────────────────────────
+# Flow projects open with the "Flow Agent" ON by default: the prompt bar
+# becomes the agent chat and a side panel shows the conversation, while the
+# classic settings chip disappears — generations would then follow the
+# agent's own Image/Video defaults instead of the requested ones. Closing the
+# side panel (aria 'Close', right_panel_close) and switching the agent off
+# (button[aria-label="Flow Agent"]) restores the classic prompt bar.
+
+_AGENT_SWITCH_SEL = 'button[aria-label="Flow Agent"]'
+_AGENT_PANEL_CLOSE_SEL = 'button.right_panel_close, button[aria-label="Close"][class*="right_panel"]'
+_SETTINGS_CHIP_SEL = 'button.settings-trigger-button, button[aria-label="Settings trigger" i]'
+
+
+def _agent_panel_open(page) -> bool:
+    try:
+        return page.locator(_AGENT_PANEL_CLOSE_SEL).first.is_visible(timeout=2000)
+    except Exception:
+        return False
+
+
+def _close_agent_panel(page) -> bool:
+    if not _agent_panel_open(page):
+        return False
+    try:
+        page.locator(_AGENT_PANEL_CLOSE_SEL).first.click(timeout=8000)
+        time.sleep(2)
+        logger.info("Closed the Flow Agent side panel")
+        return True
+    except Exception as e:
+        logger.debug(f"Agent panel close failed: {e}")
+        return False
+
+
+def _agent_switch_on(page) -> Optional[bool]:
+    """True/False when the Flow Agent toggle is rendered (pressed state),
+    None when it is absent (agent panel open hides the prompt bar)."""
+    try:
+        btn = page.locator(_AGENT_SWITCH_SEL).first
+        if not btn.is_visible(timeout=3000):
+            return None
+        if btn.get_attribute('aria-pressed') is not None:
+            return btn.get_attribute('aria-pressed') == 'true'
+        cls = btn.get_attribute('class') or ''
+        if 'checked' in cls:
+            return True
+        icon = (btn.inner_text() or '').strip().lower()
+        return 'spark_off' not in icon and 'spark' in icon
+    except Exception:
+        return None
+
+
+def _ensure_agent_off(page, attempts: int = 2) -> bool:
+    """Leave the project in classic mode: agent side panel closed and the
+    Flow Agent switch OFF, so the 'settings trigger' chip (and with it the
+    settings popover) is available. Returns True when the settings chip is
+    visible afterwards."""
+    for attempt in range(attempts):
+        _close_agent_panel(page)
+        state = _agent_switch_on(page)
+        if state:
+            try:
+                page.locator(_AGENT_SWITCH_SEL).first.click(timeout=8000)
+                logger.info("Switched the Flow Agent OFF (classic prompt mode)")
+                time.sleep(2.5)
+            except Exception as e:
+                logger.warning(f"Flow Agent switch click failed: {e}")
+        # Success criterion: the classic settings chip is back in the prompt bar
+        try:
+            if page.locator(_SETTINGS_CHIP_SEL).first.is_visible(timeout=8000):
+                return True
+        except Exception:
+            pass
+        time.sleep(1.5)
+    # The chip is how every later phase finds its controls; without it the
+    # run cannot honour the requested settings.
+    chip = False
+    try:
+        chip = page.locator(_SETTINGS_CHIP_SEL).first.is_visible(timeout=3000)
+    except Exception:
+        pass
+    if not chip:
+        logger.warning("Flow settings chip not visible after agent-off enforcement; "
+                       "settings may stay at project defaults")
+    return chip
 
 
 # ── Settings popover ─────────────────────────────────────────────────────────
@@ -877,21 +1146,29 @@ _OPEN_SETTINGS_JS = r"""() => {
 
 _SETTINGS_OPEN_JS = r"""() => {
   const norm = (s) => (s || '').replace(/[^\x00-\x7F]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-  const labels = Array.from(document.querySelectorAll('div, span, h2, h3, label'))
+  // The settings popover ALWAYS renders inside the CDK overlay container.
+  // Page-wide heuristics false-positive on the editor behind it (the header
+  // 'Images' filter segment plus any video tile footer look exactly like the
+  // popover's Image/Video tabs) — that made this check pass while the popover
+  // was never open, so no setting was ever applied.
+  const oc = document.querySelector('.cdk-overlay-container');
+  if (!oc) return false;
+  const visible = Array.from(oc.querySelectorAll('button, div[role="button"], div[role="radio"]'))
+    .filter(e => e.offsetParent && e.getClientRects().length > 0);
+  if (!visible.length) return false;
+  const labels = Array.from(oc.querySelectorAll('div, span, h2, h3, label'))
     .filter(e => e.offsetParent && e.getClientRects().length > 0)
     .map(e => norm(e.textContent));
   if (labels.some(t => t.includes('aspect ratio') || t.includes('outputs per prompt'))) return true;
   // The popover renders no section labels — detect it by its controls:
-  // aspect-ratio chips, outputs x1-x4 buttons, or Image/Video tabs. Toggle
-  // text carries concatenated icon ligatures ('crop_16_916:9'), so suffix
-  // matching is required.
-  const btns = Array.from(document.querySelectorAll('button, div[role="button"], div[role="radio"]'))
-    .filter(e => e.offsetParent && e.getClientRects().length > 0)
-    .map(e => norm(e.textContent));
+  // aspect-ratio chips, outputs x1-x4 buttons, Image/Video tabs, or the
+  // credit line that only this popover shows.
+  if (labels.some(t => t.includes('generating will use'))) return true;
+  const btns = visible.map(e => norm(e.textContent));
   const endsWithAny = (list) => btns.some(t => list.some(w => t === w || t.endsWith(w)));
-  const hasArTrigger = Array.from(document.querySelectorAll(
-    'button.aspect-ratio-menu-trigger, button[aria-label^="Aspect ratio" i]'
-  )).some(e => e.offsetParent || e.getClientRects().length > 0);
+  const hasArTrigger = visible.some(e =>
+    (e.classList && e.classList.contains('aspect-ratio-menu-trigger')) ||
+    norm(e.getAttribute('aria-label') || '').startsWith('aspect ratio'));
   const arCount = ['16:9', '4:3', '1:1', '3:4', '9:16'].filter(ar => btns.some(t => t === ar || t.endsWith(ar))).length;
   const outCount = ['x1', 'x2', 'x3', 'x4'].filter(x => btns.includes(x)).length;
   const hasTabs = endsWithAny(['image']) && endsWithAny(['video']);
@@ -951,9 +1228,18 @@ def _close_settings_popover(page):
 # Element-state scan for the popover controls. Returns buttons with their
 # labels plus selected-state hints so each setting is only clicked when its
 # value actually differs ("already selected -> don't change; save time").
+# The scan is scoped to the open CDK overlay when one is up: the project
+# editor's header filter segments (All media / Images / Characters / Scenes)
+# carry the same 'image'/'video' texts as the popover's tabs, and an
+# unscoped scan used to mark the header button instead — closing the popover.
 _POPOVER_CONTROLS_JS = r"""() => {
   const norm = (s) => (s || '').replace(/[^\x00-\x7F]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-  const nodes = Array.from(document.querySelectorAll('button, div[role="button"], div[role="radio"], div[role="menuitemradio"], [aria-pressed], [role="option"], [role="menuitem"]'));
+  // Strict overlay scoping: when the popover is not open there is nothing to
+  // scan — page-wide results (header filter segments, tile footers) only
+  // produced phantom controls that closed the popover or clicked the page.
+  const oc = document.querySelector('.cdk-overlay-container');
+  if (!oc) return [];
+  const nodes = Array.from(oc.querySelectorAll('button, div[role="button"], div[role="radio"], div[role="menuitemradio"], [aria-pressed], [role="option"], [role="menuitem"]'));
   return nodes
     .filter(e => e.offsetParent && e.getClientRects().length > 0)
     .map(e => {
@@ -1004,7 +1290,11 @@ def _find_control(controls, predicate):
 
 _CLICK_MARKED_BY_TEXT_JS = r"""(wanted) => {
   const norm = (s) => (s || '').replace(/[^\x00-\x7F]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-  const nodes = Array.from(document.querySelectorAll('button, div[role="button"], div[role="radio"], [role="menuitemradio"]'));
+  // Strict overlay scoping (see _POPOVER_CONTROLS_JS): header filter segments
+  // share the popover tabs' texts and must never be clicked instead.
+  const oc = document.querySelector('.cdk-overlay-container');
+  if (!oc) return false;
+  const nodes = Array.from(oc.querySelectorAll('button, div[role="button"], div[role="radio"], [role="menuitemradio"]'));
   const vis = nodes.filter(e => e.offsetParent && e.getClientRects().length > 0);
   // Suffix match: mat-button-toggle text carries concatenated icon ligature
   // prefixes ('crop_16_916:9'); outputs are exact ('x1').
@@ -1035,15 +1325,21 @@ def _click_popover_button(page, ctrl) -> bool:
 
 
 def _log_agent_state(page):
-    """Read-only: log the Agent toggle state. NEVER clicks it (stays off)."""
+    """Sanity log inside the settings popover: the Flow Agent was enforced
+    off before this point — confirm the switch (or its absence) agrees."""
     try:
-        for btn in page.query_selector_all('button:has-text("Agent")'):
-            if btn.is_visible():
-                pressed = btn.get_attribute('aria-pressed')
-                logger.info(f"Flow Agent button visible (aria-pressed={pressed}); leaving untouched")
-                return
+        btn = page.locator(_AGENT_SWITCH_SEL).first
+        if btn.is_visible(timeout=2000):
+            state = btn.get_attribute('aria-pressed')
+            if state == 'true':
+                logger.warning("Flow Agent switch is ON inside settings phase "
+                               "(settings popover may not be reachable)")
+            else:
+                logger.info(f"Flow Agent is off (aria-pressed={state}) — classic prompt mode")
+            return
     except Exception:
         pass
+    logger.info("Flow Agent switch not visible (classic prompt bar)")
 
 
 def _select_media_type_image(page, controls) -> bool:
@@ -1060,6 +1356,12 @@ def _select_media_type_image(page, controls) -> bool:
     if _selected_hint(image_ctrl):
         logger.info("Flow media type already 'Image'; skipping")
         return True
+    if not video_ctrl or not _selected_hint(video_ctrl):
+        # Image state unreadable AND Video not provably active — clicking an
+        # unknown tab used to close the settings popover and lose every other
+        # setting. Leave the tabs untouched (Image is Flow's default).
+        logger.debug("Media type state unclear; leaving Image/Video tabs untouched")
+        return True
     logger.info("Selecting Flow media type: Image")
     if _click_popover_button(page, image_ctrl):
         time.sleep(1.5)
@@ -1074,7 +1376,12 @@ _ASPECT_RATIO_TOKEN_RE = re.compile(r'(?<!\d)(\d+:\d+)(?!\d)')
 _MARK_ASPECT_RATIO_TRIGGER_JS = r"""() => {
   const norm = (s) => (s || '').replace(/[^\x00-\x7F]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   const vis = (e) => !!(e && (e.offsetParent || e.getClientRects().length > 0));
-  const byAttr = Array.from(document.querySelectorAll(
+  // The trigger lives inside the settings popover (open overlay) — never
+  // fall back to page-wide scanning (the editor has no such controls, but
+  // strictness keeps stray clicks impossible).
+  const oc = document.querySelector('.cdk-overlay-container');
+  if (!oc) return false;
+  const byAttr = Array.from(oc.querySelectorAll(
     'button.aspect-ratio-menu-trigger, button[aria-label^="Aspect ratio" i], [role="button"][aria-label^="Aspect ratio" i]'
   )).find(vis);
   if (byAttr) {
@@ -1082,7 +1389,7 @@ _MARK_ASPECT_RATIO_TRIGGER_JS = r"""() => {
     return true;
   }
   const ratioRe = /(^|[^0-9])\d+:\d+($|[^0-9])/;
-  const fallback = Array.from(document.querySelectorAll('button, [role="button"]'))
+  const fallback = Array.from(oc.querySelectorAll('button, [role="button"]'))
     .filter(vis)
     .find(e => {
       const t = norm(e.textContent);
@@ -1107,12 +1414,15 @@ _MARK_ASPECT_RATIO_MENU_ITEM_JS = r"""(wanted) => {
     const aria = norm(e.getAttribute('aria-label') || '');
     return ratioRe.test(t) || ratioRe.test(aria);
   };
+  // The ratio menu panel opens inside the CDK overlay container
+  const oc = document.querySelector('.cdk-overlay-container');
+  const root = oc || document;
   const selectors = [
     '.aspect-ratio-menu-panel button, .aspect-ratio-menu-panel [role="menuitemradio"], .aspect-ratio-menu-panel [role="menuitem"], .aspect-ratio-menu-panel [role="option"]',
     '[role="menu"] [role="menuitemradio"], [role="menu"] [role="menuitem"], [role="menu"] button, [role="listbox"] [role="option"], [role="dialog"] button, .mat-mdc-menu-panel button',
   ];
   for (const sel of selectors) {
-    const hit = Array.from(document.querySelectorAll(sel)).find(matches);
+    const hit = Array.from(root.querySelectorAll(sel)).find(matches);
     if (hit) {
       hit.setAttribute('data-avf-click', '1');
       return true;
@@ -1258,11 +1568,14 @@ def _select_model(page, model: str) -> bool:
     time.sleep(1.5)
 
     # Menu items appear after opening the dropdown — mark a match and click
-    # through the real input pipeline
+    # through the real input pipeline. Strictly scoped to the CDK overlay
+    # container, where both the settings popover and the model menu render.
     menu = page.evaluate(r"""(desired) => {
       const norm = (s) => (s || '').replace(/[^\x00-\x7F]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
       const wanted = norm(desired);
-      const nodes = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menu"] button, [role="listbox"] > *'));
+      const oc = document.querySelector('.cdk-overlay-container');
+      if (!oc) return false;
+      const nodes = Array.from(oc.querySelectorAll('[role="menuitem"], [role="option"], [role="menu"] button, [role="listbox"] > *'));
       const vis = nodes.filter(e => e.offsetParent && e.getClientRects().length > 0);
       let exact = null, partial = null;
       for (const e of vis) {
@@ -1341,10 +1654,12 @@ def _apply_image_settings(page, aspect_ratio: Optional[str], model: Optional[str
 
 # ── Reference image (ingredient) attach ──────────────────────────────────────
 #
-# The '+' button opens Flow's add-media panel (flow-add-menu-popover-content):
-# a search box, category tabs, an 'Upload media' button and the asset list
-# (cdk-virtual-scroll-viewport with button[role=option] cards labelled by
-# Flow's own reference names). Interactions verified live:
+# The '+' button (add-menu-trigger, aria 'Add ingredients to the prompt box')
+# opens Flow's add-media panel: a project selector, category tabs (All /
+# Style / Images / Videos / Voices / Characters / Avatars / Uploads), a
+# 'Search assets' box (input.search-input), a sort dropdown, an 'Upload
+# media' button and the asset list (button[role=option] cards labelled by
+# Flow's own reference names). Interactions verified live 2026-12:
 #   - Clicking an asset option SELECTS it (row highlights, detail pane with
 #     an 'Add to prompt' button opens); clicking 'Add to prompt' ATTACHES it
 #     as an ingredient chip (img[alt="Ingredient image"]) and closes the
@@ -1365,26 +1680,40 @@ def _apply_image_settings(page, aspect_ratio: Optional[str], model: Optional[str
 # second). Only files with no registry entry are uploaded — a fresh upload
 # auto-attaches its ingredient chip.
 
-_INGREDIENT_CHIP_SEL = 'img[alt="Ingredient image"]'
+# Ingredient chips render inside the editor's 'leading-items' span; the img
+# alt kept the 'Ingredient image' label in the 2026-12 UI — both are matched.
+_INGREDIENT_CHIP_SEL = ('img[alt="Ingredient image"], '
+                        '.leading-items img, [class*="ingredient"] img')
 
 _ADD_MEDIA_BUTTON_JS = r"""() => {
   const norm = (s) => (s || '').replace(/[^\x00-\x7F]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   const buttons = Array.from(document.querySelectorAll('button, div[role="button"]'));
-  const cands = buttons.filter(b => {
+  // Preferred: the prompt bar's add-ingredients trigger (2026-12 UI)
+  let cands = buttons.filter(b => {
     if (!b.offsetParent) return false;
     const aria = norm(b.getAttribute('aria-label') || '');
-    const t = norm(b.textContent);
-    if (aria.includes('ingredient') || aria.includes('upload') || aria.includes('add media')) return true;
-    return t === '+' || t === 'add';
+    if (aria.includes('add ingredients') || b.classList.contains('add-menu-trigger')) return true;
   });
+  if (!cands.length) {
+    cands = buttons.filter(b => {
+      if (!b.offsetParent) return false;
+      const aria = norm(b.getAttribute('aria-label') || '');
+      const t = norm(b.textContent);
+      if (aria.includes('ingredient') || aria.includes('upload') || aria.includes('add media')) return true;
+      return t === '+' || t === 'add';
+    });
+  }
   if (!cands.length) return false;
   cands[cands.length - 1].setAttribute('data-avf-click', '1');
   return true;
 }"""
 
 _ADD_PANEL_OPEN_JS = r"""() => {
-  return !!document.querySelector('.cdk-overlay-container flow-add-menu-popover-content, ' +
-                                 '.cdk-overlay-container cdk-virtual-scroll-viewport');
+  const oc = document.querySelector('.cdk-overlay-container');
+  if (!oc) return false;
+  if (oc.querySelector('flow-add-menu-popover-content, cdk-virtual-scroll-viewport')) return true;
+  // 2026-12 panel: search box + asset option cards inside the overlay
+  return !!oc.querySelector('input.search-input, button[role="option"], .asset-item');
 }"""
 
 _ANY_OVERLAY_JS = r"""() => {
@@ -1449,7 +1778,9 @@ _ADD_TO_PROMPT_JS = r"""() => {
 # prompt-derived title, not the local file name): exact img-src match first
 # (the /asb/ id is stable between the grid tile and the asset list), then a
 # label match tolerant of Flow's '…' truncation (labels come from tile
-# aria-labels and asset-list spans, both truncated at ~40 chars).
+# aria-labels and asset-list spans, both truncated at ~40 chars). The list is
+# matched anywhere inside the overlay container — virtual-scroll viewport or
+# plain pane (the 2026-12 panel renders button.asset-item options).
 _FIND_ASSET_OPTION_BY_KEY_JS = r"""(args) => {
   const [label, srcId] = args;
   const norm = (s) => (s || '').trim();
@@ -1460,9 +1791,12 @@ _FIND_ASSET_OPTION_BY_KEY_JS = r"""(args) => {
     const a = stripEllipsis(span), b = stripEllipsis(label);
     return a.length >= 8 && b.length >= 8 && (a.startsWith(b) || b.startsWith(a));
   };
-  for (const vp of document.querySelectorAll('cdk-virtual-scroll-viewport')) {
+  const scope = document.querySelector('.cdk-overlay-container') || document;
+  const viewports = Array.from(scope.querySelectorAll('cdk-virtual-scroll-viewport'));
+  if (!viewports.length) viewports.push(scope);
+  for (const vp of viewports) {
     let bySrc = null, byLabel = null;
-    for (const b of vp.querySelectorAll('button[role="option"]')) {
+    for (const b of vp.querySelectorAll('button[role="option"], button.asset-item')) {
       const img = b.querySelector('img');
       const isrc = img ? ((img.currentSrc || img.getAttribute('src') || '').split('?')[0]) : '';
       if (srcId && isrc === srcId) { bySrc = b; break; }
@@ -1582,35 +1916,41 @@ def _wait_chip_added(page, before: int, timeout_s: int = 12) -> bool:
 
 def _search_assets(page, query: str) -> bool:
     """Filter the asset list through the panel's 'Search assets' box — the
-    reliable way to reach assets beyond the virtual scroll's rendered window.
-    Called with a registered reference name (label), never a file name.
+    reliable way to reach assets beyond the rendered window. Called with a
+    registered reference name (label), never a file name.
     NEVER press Enter afterwards: Flow clears the results (verified live)."""
-    try:
-        inp = page.locator('input[aria-label="Search assets"]')
-        if not inp.is_visible():
-            logger.debug("'Search assets' box not visible")
-            return False
-        inp.click(timeout=5000)
-        time.sleep(0.3)
-        page.keyboard.press("Control+A")
-        page.keyboard.type(query, delay=25)
-        return True
-    except Exception as e:
-        logger.debug(f"Asset search typing failed: {e}")
-        return False
+    selectors = ('input[aria-label="Search assets"]',
+                 '.cdk-overlay-container input.search-input')
+    for sel in selectors:
+        try:
+            inp = page.locator(sel).first
+            if not inp.is_visible():
+                continue
+            inp.click(timeout=5000)
+            time.sleep(0.3)
+            page.keyboard.press("Control+A")
+            page.keyboard.type(query, delay=25)
+            return True
+        except Exception as e:
+            logger.debug(f"Asset search via {sel} failed: {e}")
+    logger.debug("'Search assets' box not visible")
+    return False
 
 
 def _clear_asset_search(page) -> None:
     """Reset the 'Search assets' filter so the panel shows the full list."""
-    try:
-        inp = page.locator('input[aria-label="Search assets"]')
-        if inp.is_visible():
-            inp.click(timeout=3000)
-            page.keyboard.press("Control+A")
-            page.keyboard.press("Delete")
-            time.sleep(1)
-    except Exception:
-        pass
+    for sel in ('input[aria-label="Search assets"]',
+                '.cdk-overlay-container input.search-input'):
+        try:
+            inp = page.locator(sel).first
+            if inp.is_visible():
+                inp.click(timeout=3000)
+                page.keyboard.press("Control+A")
+                page.keyboard.press("Delete")
+                time.sleep(1)
+                return
+        except Exception:
+            continue
 
 
 def _click_add_to_prompt(page) -> bool:
@@ -1881,6 +2221,7 @@ _NEW_IMAGE_JS = r"""(knownSrcs) => {
   const known = new Set((knownSrcs || []).map(x => norm(typeof x === 'string' ? x : x.src)));
   const pctRe = /^\d+\s*%$/;
   const waitRe = /^(queued|pending|generating|creating|processing)\W*$/i;
+  const controlLabelRe = /(open image|reuse prompt|expand prompt|more options|download|favorite|trash|delete|rename|settings|agent|add ingredients|start generation|add to prompt|upload media|search assets|all media)/i;
   const ready = [];
   const busy = [];
   const seen = new Set();
@@ -1905,7 +2246,7 @@ _NEW_IMAGE_JS = r"""(knownSrcs) => {
     for (let i = 0; i < 8 && tile; i++) {
       if (!label) {
         const aria = tile.getAttribute && tile.getAttribute('aria-label');
-        if (aria && aria.length > 3) label = aria;
+        if (aria && aria.length > 3 && !controlLabelRe.test(aria)) label = aria;
       }
       if (busyText(tile) || busyClass(tile)) { isBusy = true; break; }
       tile = tile.parentElement;
@@ -1915,18 +2256,34 @@ _NEW_IMAGE_JS = r"""(knownSrcs) => {
   }
   // Placeholders before the <img> exists (a queued generation can render no
   // image at all): large labelled containers showing progress/waiting state
-  // and no finished image inside.
+  // and no finished image inside. Control chrome (buttons/links carrying
+  // aria-labels like 'Open image in editor' or 'Reuse prompt') is excluded —
+  // those labels previously polluted attribution and made the timeout
+  // fallback "adopt" a control instead of the real generation tile.
+  const isControl = (el) => {
+    const tag = el.tagName;
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'MAT-ICON') return true;
+    if ((el.getAttribute('role') || '') === 'button') return true;
+    if (typeof el.closest === 'function' && el.closest('button, a, [role="button"]')) return true;
+    return false;
+  };
   const phSeen = new Set();
   for (const el of document.querySelectorAll('[aria-label]')) {
     const label = (el.getAttribute('aria-label') || '').trim();
     if (!label || label.length <= 3 || phSeen.has(label)) continue;
+    if (controlLabelRe.test(label) || isControl(el)) continue;
     if (!visible(el) || el.getBoundingClientRect().width < 120) continue;
     if (busyClass(el) || busyText(el)) {
       const bigImg = Array.from(el.querySelectorAll('img')).some(im => im.naturalWidth >= 200);
       if (!bigImg) { phSeen.add(label); busy.push({src: '', w: 0, h: 0, label: label}); }
     }
   }
-  return {ready: ready, busy: busy};
+  // Failed generations render an error card ('Failed — You've reached your
+  // usage limit ... You have not been charged for this generation') instead
+  // of an image tile. One phrase occurrence per card: counting them lets the
+  // waiter detect a NEW failure (count > pre-submit count) and give up fast.
+  const failedMatches = (document.body.innerText || '').match(/reached your usage limit/gi);
+  return {ready: ready, busy: busy, failedCount: failedMatches ? failedMatches.length : 0};
 }"""
 
 
@@ -2004,6 +2361,29 @@ def _score_candidate(candidate: dict, prompt: str) -> float:
     return hits / len(label_words)
 
 
+# Sheet-prompt boilerplate that Flow's tile-label summaries recycle for EVERY
+# generation ('Character reference sheet creation', '… character reference …').
+# Words from this set cannot attribute a tile: with parallel sheets every
+# prompt contains them, so a label made only of these scores 0.67-0.75 for
+# all workers and whoever polls first downloads a sibling's sheet.
+_TILE_GENERIC_WORDS = frozenset(
+    'character reference sheet creation object landscape view views grid '
+    'professional image create'.split())
+
+
+def _has_distinctive_label_match(label: str, prompt: str, hints: Optional[str] = None) -> bool:
+    """True when at least one label word that matched the prompt is NOT sheet
+    boilerplate — i.e. the label carries character/object-specific evidence."""
+    matched = [w for w in _normalize_words(label) if w in set(_normalize_words(prompt))]
+    if any(w not in _TILE_GENERIC_WORDS for w in matched):
+        return True
+    if hints:
+        matched = [w for w in _normalize_words(label) if w in set(_normalize_words(hints))]
+        if any(w not in _TILE_GENERIC_WORDS for w in matched):
+            return True
+    return False
+
+
 def _pick_own_candidate(candidates: List[dict], prompt: str,
                         hints: Optional[str] = None) -> Optional[dict]:
     """Best prompt-matching candidate, or None when nothing matches well
@@ -2023,16 +2403,28 @@ def _pick_own_candidate(candidates: List[dict], prompt: str,
         logger.debug(f"Best new-tile score {best_score:.2f} too low "
                      f"(label={best.get('label')!r}); likely another worker's tile")
         return None
+    # Generic-label guard: a label whose matched words are ALL boilerplate
+    # ('character reference sheet …') fits every concurrent sheet prompt —
+    # claiming it would download whichever sibling generated first.
+    if not _has_distinctive_label_match(best.get('label') or '', prompt, hints):
+        logger.debug(f"Generic-label match rejected (score {best_score:.2f}, "
+                     f"label={best.get('label')!r}); no character-specific words")
+        return None
     return best
 
 
 def _wait_for_new_image(page, known_srcs: List[dict], prompt: str, timeout_s: int,
                         hints: Optional[str] = None,
                         workspace_key: str = DEFAULT_WORKSPACE_KEY,
-                        output_path: Optional[str] = None) -> Optional[dict]:
+                        output_path: Optional[str] = None,
+                        failed_before: int = 0) -> Optional[dict]:
     """Poll until OUR image has rendered — never download a sibling's.
 
-    Per poll (page.evaluate -> {ready: [...], busy: [...]}):
+    Per poll (page.evaluate -> {ready: [...], busy: [...], failedCount: n}):
+    0. A NEW 'usage limit' failure card (failedCount grew past the pre-submit
+       snapshot) means Flow refused the generation — abort immediately with a
+       clear reason instead of waiting out the full timeout and retrying into
+       the same wall (the account was not charged).
     1. Ready tiles already claimed by a live sibling are skipped.
     2. Ours = label word-matches our prompt (or its English hints) at >= 0.5,
        stable across two consecutive polls — then atomically claimed. Losing
@@ -2059,16 +2451,19 @@ def _wait_for_new_image(page, known_srcs: List[dict], prompt: str, timeout_s: in
     stable_src = None
     stable_count = 0
     extended = False
+    ready_first_seen = {}          # tile src prefix -> wall clock first seen
+    prev_own_placeholder = False   # our full-prompt queued tile was visible
+    placeholder_gone_at = None     # when it started rendering (vanished)
 
     def _poll():
         try:
             res = page.evaluate(_NEW_IMAGE_JS, known_srcs) or {}
         except Exception as e:
             logger.debug(f"New-image poll error (will retry): {e}")
-            return [], []
+            return [], [], 0
         ready = [c for c in (res.get('ready') or [])
                  if not _tile_claimed_by_other((c.get('src') or '').split('?')[0])]
-        return ready, (res.get('busy') or [])
+        return ready, (res.get('busy') or []), int(res.get('failedCount') or 0)
 
     def _match_score(c: dict) -> float:
         s = _score_candidate(c, prompt)
@@ -2079,7 +2474,32 @@ def _wait_for_new_image(page, known_srcs: List[dict], prompt: str, timeout_s: in
     while True:
         if page.is_closed():
             return None
-        ready, busy = _poll()
+        ready, busy, failed_now = _poll()
+        now = time.time()
+        for c in ready:
+            sp = (c.get('src') or '').split('?')[0]
+            if sp and sp not in ready_first_seen:
+                ready_first_seen[sp] = now
+        # Our queued tile carries the FULL prompt as its label (score ~1.0 for
+        # us, ~0.8 for a sibling's). When it vanishes, our generation just
+        # started rendering its final tile.
+        own_placeholder = any((not b.get('src')) and _score_candidate(b, prompt) >= 0.95
+                              for b in busy)
+        if prev_own_placeholder and not own_placeholder and placeholder_gone_at is None:
+            placeholder_gone_at = now
+            logger.debug("Our queued tile started rendering (full-prompt placeholder "
+                         "gone); watching for our result tile")
+        elif own_placeholder:
+            placeholder_gone_at = None
+        prev_own_placeholder = own_placeholder
+        if failed_now > failed_before:
+            logger.error(
+                f"Flow refused the generation: a 'usage limit reached' failure card "
+                f"appeared (count {failed_before} -> {failed_now}). You were not "
+                f"charged; the plan's quota for this model is exhausted — try a "
+                f"cheaper model (e.g. Nano Banana 2.1), wait for the quota to "
+                f"reset, or upgrade the plan.")
+            return {'failed': True, 'label': 'usage limit reached', 'src': '', 'w': 0, 'h': 0}
         chosen = _pick_own_candidate(ready, prompt, hints)
         reason = 'prompt-match'
         if not chosen and len(ready) == 1 and not _other_workers_active(workspace_key):
@@ -2111,17 +2531,45 @@ def _wait_for_new_image(page, known_srcs: List[dict], prompt: str, timeout_s: in
             stable_src, stable_count = None, 0
             if ready:
                 logger.debug(f"{len(ready)} new ready tile(s) but none matches our prompt yet")
+        # Placeholder-transition attribution: with parallel sheets Flow often
+        # summarizes every tile generically ('Character reference sheet
+        # creation'), which no prompt can claim. Our own queued tile carried
+        # the full prompt, so when it disappeared and exactly ONE new tile
+        # appeared, that tile is ours.
+        if (not chosen and placeholder_gone_at is not None
+                and now - placeholder_gone_at <= 10):
+            fresh = [c for c in ready
+                     if ready_first_seen.get((c.get('src') or '').split('?')[0], 0)
+                     >= placeholder_gone_at - 3]
+            if len(fresh) == 1:
+                cand = fresh[0]
+                logger.info(f"New Flow image detected ({cand.get('w')}x{cand.get('h')}, "
+                            f"placeholder-transition, label={cand.get('label')!r})")
+                if _try_claim_tile((cand.get('src') or '').split('?')[0],
+                                   output_path, workspace_key):
+                    return cand
+                logger.debug("Transition tile already claimed by a sibling")
+            elif len(fresh) > 1:
+                logger.debug(f"{len(fresh)} tiles appeared around our placeholder "
+                             f"transition; too ambiguous to attribute")
+            placeholder_gone_at = None  # one-shot per queued tile
         if busy:
             best_busy = max(busy, key=_match_score)
-            if _match_score(best_busy) >= 0.5:
-                if time.time() < max_deadline:
-                    deadline = min(max_deadline, time.time() + 60)
-                    if not extended:
-                        extended = True
-                        logger.info(f"Our tile is still generating "
-                                    f"(label={best_busy.get('label')!r}); extending the wait "
-                                    f"(queued generations often outlast FLOWWEB_TIMEOUT)")
-            else:
+            # Extend ONLY when the nominal timeout has actually expired while
+            # our tile is still generating (queued Nano Banana 3 runs). The
+            # old pre-expiry assignment (deadline = min(max, now+60)) replaced
+            # the full FLOWWEB_TIMEOUT with a rolling 60s window: the queued
+            # placeholder matched right after submit, and when it vanished the
+            # stale 60s deadline expired — runs gave up after ~90 seconds.
+            if (_match_score(best_busy) >= 0.5
+                    and time.time() >= deadline and time.time() < max_deadline):
+                deadline = min(max_deadline, time.time() + 60)
+                if not extended:
+                    extended = True
+                    logger.info(f"Our tile is still generating "
+                                f"(label={best_busy.get('label')!r}); extending the wait "
+                                f"(queued generations often outlast FLOWWEB_TIMEOUT)")
+            elif _match_score(best_busy) < 0.5:
                 logger.debug(f"{len(busy)} busy tile(s) but none matches our prompt")
         if time.time() >= deadline:
             break
@@ -2132,7 +2580,7 @@ def _wait_for_new_image(page, known_srcs: List[dict], prompt: str, timeout_s: in
     # images when a queued generation outlasted the timeout. Now the newest
     # candidate is only saved when it is unambiguous; otherwise this run
     # fails (upstream retries) and leaves the sibling's image alone.
-    ready, _ = _poll()
+    ready, _, _ = _poll()
     if ready:
         chosen = _pick_own_candidate(ready, prompt, hints) or (
             ready[0] if (len(ready) == 1 or not _other_workers_active(workspace_key))
@@ -2320,6 +2768,22 @@ def _snapshot_images(page) -> List[dict]:
         return []
 
 
+# Counts visible 'reached your usage limit' failure cards. Snapshotted before
+# submit so only a NEW failure card (count increase) aborts the wait — old
+# failed tiles from previous runs stay in the grid.
+_COUNT_FAILED_TILES_JS = r"""() => {
+  const m = (document.body.innerText || '').match(/reached your usage limit/gi);
+  return m ? m.length : 0;
+}"""
+
+
+def _count_failed_tiles(page) -> int:
+    try:
+        return int(page.evaluate(_COUNT_FAILED_TILES_JS) or 0)
+    except Exception:
+        return 0
+
+
 def run(prompt: str, output_path: str, aspect_ratio: str = None, project_title: str = None,
         reference_image_path: List[str] = None, profile_dir: str = None,
         model: str = None, outputs: str = None) -> Optional[str]:
@@ -2362,7 +2826,14 @@ def run(prompt: str, output_path: str, aspect_ratio: str = None, project_title: 
                     return None
 
                 _dismiss_overlays(page)
+                # New Flow projects default to the Flow Agent (chat prompt
+                # bar, no settings chip). Return the project to classic mode
+                # so the requested settings can actually be applied.
+                _ensure_agent_off(page)
                 _apply_image_settings(page, aspect_ratio, model, outputs)
+                # A leftover popover/agent-panel backdrop intercepts prompt-bar
+                # clicks (observed live) — clear the deck before typing.
+                _close_stray_overlays(page)
 
                 refs = [r for r in (reference_image_path or []) if r]
                 if not _upload_reference_images(page, refs, workspace_key):
@@ -2381,6 +2852,10 @@ def run(prompt: str, output_path: str, aspect_ratio: str = None, project_title: 
                     return None
 
                 known = _snapshot_images(page)
+                failed_before = _count_failed_tiles(page)
+                if failed_before:
+                    logger.debug(f"{failed_before} existing 'usage limit' failure "
+                                 f"card(s) in the project grid before submit")
                 logger.info(f"Pre-submit snapshot: {len(known)} existing generated image(s)")
 
                 if not _inject_prompt(page, input_element, prompt):
@@ -2397,7 +2872,19 @@ def run(prompt: str, output_path: str, aspect_ratio: str = None, project_title: 
 
             image_info = _wait_for_new_image(page, known, prompt, timeout, hints,
                                              workspace_key=workspace_key,
-                                             output_path=output_path)
+                                             output_path=output_path,
+                                             failed_before=failed_before)
+            if image_info and image_info.get('failed'):
+                diag = output_path.replace('.png', '_failure_diagnostic.png')
+                try:
+                    page.screenshot(path=diag, full_page=False)
+                    logger.info(f"Failure screenshot saved: {diag}")
+                except Exception:
+                    pass
+                # None, but do NOT let upstream hammer retries pointlessly?
+                # Retries remain config-driven; the quota window may reset.
+                logger.error("Generation rejected by Flow (usage limit) — not charged")
+                return None
             if not image_info:
                 diag = output_path.replace('.png', '_diagnostic.png')
                 try:

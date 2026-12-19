@@ -4,6 +4,7 @@ Story Engine - Generate cinematic stories from ideas using LLM directors.
 from core.llm_engine import get_provider
 from core.director_loader import load_director_prompt, get_director_loader
 from core.logger_config import setup_director_logger
+from core import scene_ids as _scene_ids
 from core.dialogue import (DIALOGUE_PAUSE_SECONDS, SPEECH_FIT_SHARE, SPEECH_WORDS_PER_SECOND,
                            dialogue_word_count, format_dialogue, missing_dialogue_lines,
                            normalize_scene_dialogue, scene_dialogue, scene_speaking_seconds,
@@ -27,6 +28,21 @@ logger = setup_director_logger(__name__)
 # - a trailing comma before a closing brace/bracket
 _KEY_MISSING_QUOTE_RE = re.compile(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*":)')
 _TRAILING_COMMA_RE = re.compile(r',\s*([}\]])')
+
+
+def scene_file_tag(scene_id):
+    """File-name-safe tag for a scene_id — see core.scene_ids."""
+    return _scene_ids.scene_file_tag(scene_id)
+
+
+def next_scene_id(scenes):
+    """Next free numeric scene_id (as str) — see core.scene_ids."""
+    return _scene_ids.next_scene_id(scenes)
+
+
+def scene_id_sort_key(scene_id):
+    """Sort key for scene_ids — see core.scene_ids."""
+    return _scene_ids.scene_id_sort_key(scene_id)
 
 
 def parse_llm_json(text):
@@ -98,20 +114,42 @@ def parse_story_json_with_retry(provider, text):
                 f"response snippet: {str(text)[:300]!r}") from second_err
 
 
-def normalize_scene_ids(story):
-    """Re-index story scenes to their array position (0-based), in place.
+def assign_scene_ids(story):
+    """Pin a freshly generated story's scenes to 1-based string ids ('1'..'N').
 
-    The LLM sometimes returns 1-based scene_ids. Every downstream consumer
-    keys on 0-based positions — plan_shots injects 0-based indices into its
-    batches, background sheets are named/stamped per 0-based scene index, and
-    the r2v reference sync matches shots to backgrounds by scene_id — so a
-    story saved with the LLM's own numbering silently mismatches: backgrounds
-    attach to the wrong scene, or to none at all.
+    New projects label scenes '1', '2', ... — from here on scene_id is an
+    opaque text label: consumers join by value and derive file names via
+    scene_file_tag, so it must never be renumbered after assignment.
     """
     if isinstance(story, dict):
         for i, scene in enumerate(story.get('scenes') or []):
             if isinstance(scene, dict):
-                scene['scene_id'] = i
+                scene['scene_id'] = str(i + 1)
+    return story
+
+
+def normalize_scene_ids(story):
+    """Fill in or de-duplicate scene_ids WITHOUT renumbering existing ones.
+
+    scene_id is a stable text label ('1', '2', ... for new projects; legacy
+    projects keep their stored 0-based numbers). Every downstream consumer
+    joins by value (str comparisons) and derives file names via
+    scene_file_tag, so re-writing an id that is already unique would orphan
+    a saved project's background/narration joins and media files. Only
+    missing ids are filled (next_scene_id) and duplicate labels are
+    reassigned; the LLM's numbering no longer matters because assignment
+    happens once, in assign_scene_ids, at story creation.
+    """
+    if not isinstance(story, dict):
+        return story
+    scenes = [s for s in (story.get('scenes') or []) if isinstance(s, dict)]
+    seen = set()
+    for scene in scenes:
+        sid = scene.get('scene_id')
+        if sid is None or (isinstance(sid, str) and not sid.strip()) or sid in seen:
+            scene['scene_id'] = next_scene_id(scenes)
+        else:
+            seen.add(sid)
     return story
 
 
@@ -165,9 +203,9 @@ def validate_and_adjust_scene_durations(story, target_length, tolerance=0.15):
     adjusted_scenes = []
     for i, scene in enumerate(scenes):
         adjusted_scene = scene.copy()
-        # Ensure scene_id exists
-        if 'scene_id' not in adjusted_scene:
-            adjusted_scene['scene_id'] = i
+        # Ensure scene_id exists (label only — never renumber existing ids)
+        if adjusted_scene.get('scene_id') is None:
+            adjusted_scene['scene_id'] = next_scene_id(scenes)
             
         if 'scene_duration' in scene:
             original_duration = scene['scene_duration']
@@ -795,7 +833,8 @@ Return JSON:
         is_valid, actual_total, diff, adjusted_story = validate_and_adjust_scene_durations(
             story, target_length, config.SCENE_DURATION_TOLERANCE
         )
-        normalize_scene_ids(adjusted_story)
+        # Fresh LLM output: pin stable 1-based labels before anything joins on them
+        assign_scene_ids(adjusted_story)
         # Screenplays carry a dialogue layer: make sure it is in the film's
         # dialogue language, survived Pass 2 and fits the final scene durations
         adjusted_story = finalize_story_dialogue(
@@ -814,13 +853,8 @@ Return JSON:
         # Add aspect_ratio to story dict
         story['aspect_ratio'] = aspect_ratio
 
-        # Ensure scene_id in all scenes
-        if 'scenes' in story:
-            for i, scene in enumerate(story['scenes']):
-                if 'scene_id' not in scene:
-                    scene['scene_id'] = i
-
-        normalize_scene_ids(story)
+        # Fresh LLM output: pin stable 1-based labels before anything joins on them
+        assign_scene_ids(story)
         story_json_str = json.dumps(story, ensure_ascii=False, indent=2)
 
     return story_json_str
@@ -867,11 +901,19 @@ def build_story_then_vs_now(movie_name: str, director_name: str = "then_vs_now/t
     # Add aspect_ratio to story
     story['aspect_ratio'] = aspect_ratio
 
-    # CRITICAL: Normalize scene_id to array indices BEFORE generating shots
-    # This ensures shots' scene_id values match the scenes array indices
+    # Pin stable 1-based scene labels BEFORE generating shots, and carry any
+    # characters across: their scene_id references the LLM's own numbering, so
+    # remap by positional match before the scenes are relabeled.
     if 'scenes' in story:
-        for i, scene in enumerate(story['scenes']):
-            scene['scene_id'] = i
+        old_ids = [scene.get('scene_id') for scene in story['scenes']]
+        assign_scene_ids(story)
+        remap = {}
+        for old_id, scene in zip(old_ids, story.get('scenes') or []):
+            if old_id is not None:
+                remap[str(old_id)] = scene.get('scene_id')
+        for char in story.get('characters') or []:
+            if isinstance(char, dict) and str(char.get('scene_id')) in remap:
+                char['scene_id'] = remap[str(char.get('scene_id'))]
 
     # Generate shots directly from story
     shots = generate_shots_from_then_vs_now_story(story)
@@ -1032,22 +1074,23 @@ def generate_shots_from_then_vs_now_story(story: dict) -> list:
     characters = story.get('characters', [])
     scenes = story.get('scenes', [])
 
-    # Build scene lookup
-    scenes_by_id = {scene.get('scene_id', 0): scene for scene in scenes}
+    # Build scene lookup (scene_id is a text label — join by value)
+    scenes_by_id = {scene.get('scene_id'): scene for scene in scenes}
 
-    # Group characters by scene_id
+    # Group characters by scene_id; anything that doesn't match a real scene
+    # falls back to the first scene rather than a fabricated id.
     characters_by_scene = {}
     for char in characters:
-        scene_id = char.get('scene_id', 0)  # Use character's scene_id
-        if scene_id not in characters_by_scene:
-            characters_by_scene[scene_id] = []
-        characters_by_scene[scene_id].append(char)
+        scene_id = char.get('scene_id')
+        if scene_id not in scenes_by_id:
+            scene_id = scenes[0].get('scene_id') if scenes else None
+        characters_by_scene.setdefault(scene_id, []).append(char)
 
     shots = []
     shot_index = 1
 
     # Generate shots in scene order
-    for scene_id in sorted(characters_by_scene.keys()):
+    for scene_id in sorted(characters_by_scene.keys(), key=scene_id_sort_key):
         scene = scenes_by_id.get(scene_id, {})
         scene_name = scene.get('scene_name', f'Scene {scene_id}')
         scene_characters = characters_by_scene[scene_id]
@@ -1058,7 +1101,7 @@ def generate_shots_from_then_vs_now_story(story: dict) -> list:
                 'id': uuid.uuid4().hex[:8],
                 'index': shot_index,
                 'is_flfi2v': True,
-                'character_id': f"char_{scene_id:02d}_{char_idx:02d}",
+                'character_id': f"char_{scene_file_tag(scene_id)}_{char_idx:02d}",
                 'character_name': character.get('name', ''),
                 'scene_id': scene_id,
                 'scene_name': scene_name,

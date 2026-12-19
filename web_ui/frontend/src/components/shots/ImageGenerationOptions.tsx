@@ -28,6 +28,8 @@ import {
 import { loadGenPref, saveGenPref } from "@/lib/generationPrefs";
 import { FLOW_MODELS, DEFAULT_FLOW_MODEL } from "@/lib/flowModes";
 import { SeedInput } from "@/components/ui/seed-input";
+import { StepsInput } from "@/components/ui/steps-input";
+import { useStepsField, useWorkflowSteps, type StepsField } from "@/hooks/useWorkflowSteps";
 
 export interface ImageGenerationOptionsValue {
   mode: string; // comfyui | gemini | geminiweb | flow
@@ -61,6 +63,8 @@ export function imageOptionsToRequest(value: ImageGenerationOptionsValue) {
  */
 export function useImageGenerationOptions(projectKey: string, active: boolean, initialSeed?: number | null) {
   const { data: globalConfig } = useConfig();
+  const { data: stepsMap } = useWorkflowSteps();
+  const stepsField = useStepsField(stepsMap, "image", globalConfig);
 
   const [mode, setMode] = useState("comfyui");
   const [workflow, setWorkflow] = useState<string>("flux2");
@@ -122,6 +126,13 @@ export function useImageGenerationOptions(projectKey: string, active: boolean, i
     );
   }, [active, projectKey, globalConfig, initialSeed]);
 
+  // Steps follow the selected workflow (and refresh once the steps map loads)
+  useEffect(() => {
+    if (!active) return;
+    stepsField.sync(mode === "comfyui" ? workflow : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, mode, workflow, stepsMap, stepsField.sync]);
+
   const value: ImageGenerationOptionsValue = {
     mode,
     workflow,
@@ -142,6 +153,8 @@ export function useImageGenerationOptions(projectKey: string, active: boolean, i
       saveGenPref("image_workflow", projectKey, val);
     },
     changeSeed: (val: number | "") => setSeed(val),
+    /** Per-workflow Steps field — flush() before submitting a generation */
+    steps: stepsField,
     selectGeminiModel: (val: string) => {
       setGeminiModel(val);
       saveGenPref("gemini_model", projectKey, val);
@@ -165,6 +178,7 @@ export function ImageGenerationOptions({
   onSelectGeminiModel,
   onSelectGeminiThinking,
   onSelectFlowModel,
+  steps,
 }: {
   value: ImageGenerationOptionsValue;
   onSelectMode: (val: string) => void;
@@ -173,6 +187,8 @@ export function ImageGenerationOptions({
   onSelectGeminiModel: (val: string) => void;
   onSelectGeminiThinking: (val: string) => void;
   onSelectFlowModel: (val: string) => void;
+  /** Per-workflow Steps field (from useImageGenerationOptions) */
+  steps?: StepsField;
 }) {
   const { data: globalConfig } = useConfig();
 
@@ -296,6 +312,16 @@ export function ImageGenerationOptions({
               </SelectContent>
             </Select>
           </div>
+
+          {steps?.hasSteps && (
+            <StepsInput
+              label="Image Steps"
+              value={steps.value}
+              onChange={steps.setSteps}
+              defaultValue={steps.defaultSteps}
+              hint="Saved for this workflow; the arrow button restores the workflow default."
+            />
+          )}
 
           <SeedInput
             label="Noise Seed"

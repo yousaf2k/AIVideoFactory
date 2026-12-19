@@ -36,12 +36,13 @@ export interface CharacterVariant {
   name: string;
   image_prompt?: string;
   reference_image_path?: string;
-  scenes?: number[];
+  /** scene_id labels ('1', '2', ... for new projects; legacy numbers) */
+  scenes?: (number | string)[];
 }
 
 export interface Character {
   name: string;
-  scene_id?: number;
+  scene_id?: number | string;
   then_prompt?: string;
   now_prompt?: string;
   meeting_prompt?: string;
@@ -168,7 +169,8 @@ export interface DialogueLine {
 }
 
 export interface Scene {
-  scene_id?: number;
+  /** scene_id label from story.json ('1', '2', ... for new projects; legacy numbers) */
+  scene_id?: number | string;
   scene_name?: string;
   location: string;
   characters: string;
@@ -215,7 +217,7 @@ export interface Shot {
   video_rendered: boolean;
   video_path: string | null;
   video_paths?: string[];
-  scene_id?: number | null;
+  scene_id?: number | string | null;
   character_name?: string;
   characters?: string[] | null;
   props?: string[] | null;
@@ -438,6 +440,17 @@ export interface GlobalConfig {
   elevenlabs_api_key_set?: boolean;
 }
 
+/** One workflow's Steps info from GET /api/config/workflow-steps */
+export interface WorkflowStepsEntry {
+  /** Value baked into the workflow JSON's steps node */
+  default: number;
+  /** Saved per-workflow override, or null when the workflow default runs */
+  saved: number | null;
+}
+
+/** category (video/image/music/soundfx/tts) -> workflow key -> steps entry */
+export type WorkflowStepsMap = Record<string, Record<string, WorkflowStepsEntry>>;
+
 export interface UpdateGlobalConfigRequest {
   llm_provider?: string;
   image_generation_mode?: string;
@@ -588,7 +601,7 @@ export interface UpdateShotRequest {
   prompt_type?: "motion" | "video" | null;
   camera?: string;
   narration?: string;
-  scene_id?: number | null;
+  scene_id?: number | string | null;
   /** Manual character-sheet variant override: {character name: variant name}. Empty object clears overrides. */
   character_variants?: Record<string, string> | null;
   // FLFI2V fields
@@ -710,7 +723,7 @@ export interface QueueItem {
   item_id: string;
   project_id: string;
   shot_index?: number;
-  scene_id?: number;
+  scene_id?: number | string;
   generation_type: GenerationType;
   status: QueueItemStatus;
   progress: number;

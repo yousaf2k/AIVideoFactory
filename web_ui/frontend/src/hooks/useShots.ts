@@ -134,7 +134,7 @@ export function useGenerateSceneMusic(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ sceneId, config }: { sceneId: number; config?: { force?: boolean; mode?: string; workflow?: string; prompt_override?: string; seed?: number } }) =>
+    mutationFn: ({ sceneId, config }: { sceneId: number | string; config?: { force?: boolean; mode?: string; workflow?: string; prompt_override?: string; seed?: number } }) =>
       api.generateSceneMusic(projectId, sceneId, config),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
@@ -162,7 +162,7 @@ export function useUploadSceneMusic(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ sceneId, file }: { sceneId: number; file: File }) =>
+    mutationFn: ({ sceneId, file }: { sceneId: number | string; file: File }) =>
       api.uploadSceneMusic(projectId, sceneId, file),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
@@ -190,7 +190,7 @@ export function useDeleteSceneMusic(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ sceneId }: { sceneId: number }) =>
+    mutationFn: ({ sceneId }: { sceneId: number | string }) =>
       api.deleteSceneMusic(projectId, sceneId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
@@ -255,7 +255,7 @@ export function useReplanShots(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: { max_shots?: number; shots_director: string; max_shot_duration?: number; scene_id?: number; }) =>
+    mutationFn: (data: { max_shots?: number; shots_director: string; max_shot_duration?: number; scene_id?: number | string; }) =>
       api.replanShots(projectId, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
@@ -353,8 +353,8 @@ export function useGenerateSceneNarration(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ sceneIndex, config }: { sceneIndex: number; config: { tts_method?: string, tts_workflow?: string, voice?: string, seed?: number } }) =>
-      api.generateSceneNarration(projectId, sceneIndex, config),
+    mutationFn: ({ sceneId, config }: { sceneId: number | string; config: { tts_method?: string, tts_workflow?: string, voice?: string, seed?: number } }) =>
+      api.generateSceneNarration(projectId, sceneId, config),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -366,7 +366,7 @@ export function useCancelSceneNarration(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (sceneIndex: number) => api.cancelSceneNarration(projectId, sceneIndex),
+    mutationFn: (sceneId: number | string) => api.cancelSceneNarration(projectId, sceneId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -378,7 +378,7 @@ export function useDeleteSceneNarration(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (sceneIndex: number) => api.deleteSceneNarration(projectId, sceneIndex),
+    mutationFn: (sceneId: number | string) => api.deleteSceneNarration(projectId, sceneId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -390,7 +390,7 @@ export function useBatchGenerateNarration(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ sceneIndices, config }: { sceneIndices: number[]; config?: { tts_method?: string, tts_workflow?: string, voice?: string } }) =>
+    mutationFn: ({ sceneIndices, config }: { sceneIndices: (number | string)[]; config?: { tts_method?: string, tts_workflow?: string, voice?: string } }) =>
       api.batchGenerateNarration(projectId, sceneIndices, config),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
@@ -403,8 +403,8 @@ export function useSelectSceneNarration(projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ sceneIndex, narrationPath }: { sceneIndex: number; narrationPath: string }) =>
-      api.selectSceneNarration(projectId, sceneIndex, narrationPath),
+    mutationFn: ({ sceneId, narrationPath }: { sceneId: number | string; narrationPath: string }) =>
+      api.selectSceneNarration(projectId, sceneId, narrationPath),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shots', projectId] });
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });

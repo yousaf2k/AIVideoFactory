@@ -94,6 +94,23 @@ Each model entry carries:
   response — to `output/logs/llm_io.log` and the structured `llm_calls.jsonl`.
   Browse both on the [Logs Page](../features/LOGS_PAGE.md).
 
+## Anthropic prompt caching
+
+The `anthropic` provider sends `cache_control: {"type": "ephemeral"}` on every
+`/v1/messages` request, so repeated prompt prefixes (director templates, story
+context) are served from the server-side cache instead of being re-read at full
+input rate. Disable with `ANTHROPIC_PROMPT_CACHING=false`.
+
+Cache activity is visible in the response usage, which the provider logs with
+every call (debug log + the Raw Response tab on the Logs page):
+
+- `cache_read_input_tokens` — prefix served from the cache (a hit; the cheaper path)
+- `cache_creation_input_tokens` — prefix written to the cache on this call
+- `input_tokens` — uncached input
+
+The first call after a prompt change pays the cache write; repeat calls with the
+same leading content show `cache_read` and cost less.
+
 ## Timeouts and token budget
 
 | Setting | Default | Purpose |

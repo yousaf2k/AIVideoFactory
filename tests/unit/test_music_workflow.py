@@ -148,26 +148,26 @@ def test_get_next_music_version(tmp_path):
     music_dir = str(tmp_path / "music")
     os.makedirs(music_dir)
     # Fresh dir -> version 1
-    assert svc._get_next_music_version(music_dir, 3, kind='shot') == 1
+    assert svc._get_next_music_version(music_dir, '003', kind='shot') == 1
 
     for name in ("shot_003_001.mp3", "shot_003_002.mp3", "shot_004_001.mp3"):
         open(os.path.join(music_dir, name), "w").close()
 
-    assert svc._get_next_music_version(music_dir, 3, kind='shot') == 3
-    assert svc._get_next_music_version(music_dir, 4, kind='shot') == 2
-    assert svc._get_next_music_version(music_dir, 5, kind='shot') == 1
+    assert svc._get_next_music_version(music_dir, '003', kind='shot') == 3
+    assert svc._get_next_music_version(music_dir, '004', kind='shot') == 2
+    assert svc._get_next_music_version(music_dir, '005', kind='shot') == 1
 
     # Scene counter is independent of the shot counter at the same index
     open(os.path.join(music_dir, "scene_003_005.mp3"), "w").close()
-    assert svc._get_next_music_version(music_dir, 3, kind='scene') == 6
-    assert svc._get_next_music_version(music_dir, 3, kind='shot') == 3
+    assert svc._get_next_music_version(music_dir, '003', kind='scene') == 6
+    assert svc._get_next_music_version(music_dir, '003', kind='shot') == 3
 
     # Uploaded files keep their original extension and count toward versions
     open(os.path.join(music_dir, "shot_003_003.wav"), "w").close()
-    assert svc._get_next_music_version(music_dir, 3, kind='shot') == 4
+    assert svc._get_next_music_version(music_dir, '003', kind='shot') == 4
 
     # kind=None matches both families
-    assert svc._get_next_music_version(music_dir, 3) == 6
+    assert svc._get_next_music_version(music_dir, '003') == 6
 
 
 def test_save_uploaded_music(tmp_path, monkeypatch):
@@ -183,18 +183,18 @@ def test_save_uploaded_music(tmp_path, monkeypatch):
     pid = "proj_upload"
     os.makedirs(os.path.join(projects_dir, pid), exist_ok=True)
 
-    abs_path, rel_path = svc.save_uploaded_music(pid, "shot", 2, "my song.WAV", b"RIFFdata")
+    abs_path, rel_path = svc.save_uploaded_music(pid, "shot", "002", "my song.WAV", b"RIFFdata")
     assert abs_path.endswith("shot_002_001.WAV") or abs_path.endswith("shot_002_001.wav")
     assert "music/" in rel_path.replace("\\", "/")
     assert open(abs_path, "rb").read() == b"RIFFdata"
 
     # Second upload bumps the version
-    abs2, _ = svc.save_uploaded_music(pid, "shot", 2, "again.mp3", b"ID3")
+    abs2, _ = svc.save_uploaded_music(pid, "shot", "002", "again.mp3", b"ID3")
     assert abs2.endswith("shot_002_002.mp3")
 
     # Unsupported format is rejected
     with pytest.raises(ValueError):
-        svc.save_uploaded_music(pid, "shot", 2, "evil.exe", b"MZ")
+        svc.save_uploaded_music(pid, "shot", "002", "evil.exe", b"MZ")
 
 
 def test_convert_music_to_mp3_copies_mp3(tmp_path):

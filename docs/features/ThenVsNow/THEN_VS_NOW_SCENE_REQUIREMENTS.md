@@ -1,5 +1,11 @@
 # ThenVsNow Director: Enhanced Scene Detail Requirements
 
+> **Scene-id convention:** `scene_id` is a stable text label assigned once at
+> story creation — new projects use `"1"`, `"2"`, ... (1-based); legacy
+> projects keep their stored 0-based numbers. Labels are never renumbered;
+> consumers join by value. See `docs/guides/STORY_SCENE_PIPELINE_DIAGRAMS.md`.
+
+
 > 📚 [Docs Index](../../DOCS_INDEX.md) › Features › Then Vs Now › ThenVsNow Director: Enhanced Scene Detail Requirements
 **Date:** March 12, 2026
 **Status:** Updated
@@ -124,7 +130,7 @@ Behind-the-scenes atmosphere
 
 ```json
 {
-  "scene_id": 0,
+  "scene_id": "1",
   "location": "Set Name - Specific Scene Reference",
   "set_prompt": "EXACT MOVIE SCENE REFERENCE: [describe moment]. ACCURATE SET RECREATION: [architecture, props, textures]. Partial soundstage walls visible. Film equipment visible. COMPOSITION LOCK: [MANDATORY BLOCK]. LIGHTING: [time of day, rigs, shadows, haze]. PRODUCTION CREW: [2-5 crew members, positions]. RENDERING STYLE: [keywords].",
   "characters": "Actor Name (NOW) with younger self visible",
@@ -145,7 +151,7 @@ Behind-the-scenes atmosphere
 
 ```json
 {
-  "scene_id": 0,
+  "scene_id": "1",
   "location": "Titanic (1997) — Grand Staircase Scene when Jack meets Rose",
   "set_prompt": "EXACT MOVIE SCENE REFERENCE: Grand staircase from Titanic (1997) as seen when Jack first meets Rose at the top of the stairs. ACCURATE SET RECREATION: Ornate polished dark wood staircase with intricate gilded railings featuring Art Nouveau patterns, deep red carpet runner cascading down center, massive crystal chandelier with thousands of crystals suspended above, tall arched windows with stained glass accents. Partial soundstage walls visible at edges, removable panels showing construction. Film equipment subtly positioned: large cinema cameras on dolly tracks at base of stairs, heavy crane arm extending overhead with counterweights visible, C-stands with diffusion flags near windows. COMPOSITION LOCK: STRAIGHT-ON EYE-LEVEL CAMERA, PERFECTLY CENTERED SYMMETRICAL FRAMING, TRIPOD-MOUNTED CAMERA PERSPECTIVE, NO TILT, NO DUTCH ANGLE, NO SIDE ANGLE. MEDIUM-WIDE CENTERED COMPOSITION. BALANCED LEFT-TO-RIGHT VISUAL WEIGHT. LIGHTING: Late afternoon golden hour sunlight streaming through tall windows creating long shadows, studio HMI lights on stands fill in shadows, soft diffused glow through chandelier, subtle atmospheric haze. PRODUCTION CREW: Camera operator at primary lens below, focus puller checking marks on tape measure, gaffer adjusting large silk diffusion flag to right of frame, grip marking dolly track position, script supervisor taking notes in background. All crew moving naturally, not posing. RENDERING STYLE: Ultra-realistic, hyper-detailed, photorealistic wood grain textures, crystal refraction, fabric folds in clothing, 4K cinematic resolution, behind-the-scenes documentary atmosphere, film production authenticity.",
   "characters": "Leonardo DiCaprio (NOW) with younger self visible",

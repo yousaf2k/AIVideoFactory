@@ -4,7 +4,7 @@ You are an expert AI image prompt engineer. Your task is to generate precise, hi
 
 ## Output Format (JSON)
 Return a JSON list where each item contains:
-- `scene_id`: The 0-based index of the scene (from input).
+- `scene_id`: The scene_id of the scene, echoed exactly as it appears in the input scenes (labels are stable text values, e.g. "1", "2", ...).
 - `duration`: Rendered clip length for this shot in seconds. Stay inside the range given by the PER-SHOT CLIP DURATION instruction included with the scene input - its maximum is a hard limit. Choose each duration from the action's natural length. The durations of the shots in each scene should sum to approximately that scene's duration.
 - `image_prompt`: High-fidelity prompt for Flux2.Dev.
 - `motion_prompt`: Immersive motion prompt for Wan 2.2.

@@ -732,6 +732,9 @@ class AnthropicProvider(LLMProvider):
     Thinking control is dispatched per model via compat.thinkingFormat
     (models.json) — "anthropic" sends output_config.effort (adaptive
     thinking); the class default matches for unregistered model ids.
+    Prompt caching: when prompt_caching is set the request carries a
+    top-level cache_control={"type": "ephemeral"} so repeat prompt prefixes
+    are served from the server-side cache (cache_read_input_tokens in usage).
     """
 
     supports_vision = True
@@ -749,6 +752,9 @@ class AnthropicProvider(LLMProvider):
         self.base_url = (base_url or "https://api.anthropic.com").rstrip("/")
         self.timeout = _resolve_timeout(config, 'ANTHROPIC')
         self.max_tokens = _resolve_max_tokens(config, 'ANTHROPIC')
+        # Ephemeral prompt caching (top-level cache_control on the request);
+        # get_provider overrides this from the active config module
+        self.prompt_caching = bool(getattr(config, "ANTHROPIC_PROMPT_CACHING", True))
 
     @property
     def name(self) -> str:
@@ -789,6 +795,49 @@ class AnthropicProvider(LLMProvider):
             b.get("text") or "" for b in blocks
             if isinstance(b, dict) and b.get("type") == "text")
 
+    @staticmethod
+    def _parse_sse_usage(payload: str) -> dict:
+        """Usage counters from one Anthropic SSE data line ({} otherwise).
+
+        message_start carries the input-side counters (input_tokens,
+        cache_creation_input_tokens, cache_read_input_tokens); message_delta
+        carries the final output_tokens."""
+        if not payload:
+            return {}
+        try:
+            chunk = json.loads(payload)
+        except Exception:
+            return {}
+        try:
+            etype = chunk.get("type")
+            if etype == "message_start":
+                return (chunk.get("message") or {}).get("usage") or {}
+            if etype == "message_delta":
+                return chunk.get("usage") or {}
+        except Exception:
+            pass
+        return {}
+
+    @staticmethod
+    def _format_usage(usage: dict) -> str:
+        """Compact one-line usage summary for the logs (missing keys -> 0)."""
+        if not usage:
+            return ""
+        return (
+            f"input={usage.get('input_tokens', 0)} "
+            f"cache_read={usage.get('cache_read_input_tokens', 0)} "
+            f"cache_created={usage.get('cache_creation_input_tokens', 0)} "
+            f"output={usage.get('output_tokens', 0)}")
+
+    def _log_usage(self, usage: Optional[dict]) -> None:
+        """Log token usage incl. prompt-cache counters (debug + the structured
+        raw-response record already carries the full dict)."""
+        usage = usage or {}
+        summary = self._format_usage(usage)
+        if not summary:
+            return
+        logger.debug(f"{self.name} usage: {summary}")
+
     def _request_body(self, prompt: str,
                       images: Optional[List[str]] = None) -> dict:
         """Messages API request body (max_tokens is required by Anthropic)."""
@@ -807,6 +856,11 @@ class AnthropicProvider(LLMProvider):
             "max_tokens": self.max_tokens,
             "messages": [{"role": "user", "content": content}],
         }
+        if self.prompt_caching:
+            # Ephemeral prompt cache: repeat calls with the same leading
+            # content are served from the server-side cache (visible as
+            # cache_read_input_tokens in the response usage)
+            data["cache_control"] = {"type": "ephemeral"}
         fields = self._thinking_request_fields()
         if fields:
             data.update(fields)
@@ -850,14 +904,16 @@ class AnthropicProvider(LLMProvider):
 
                 response.encoding = "utf-8"
                 parts = []
+                usage: dict = {}
                 stream_state = {"in_thinking": False}
                 self._begin_console_stream()
                 try:
                     for line in response.iter_lines(decode_unicode=True):
                         if not line or not line.startswith("data:"):
                             continue
+                        payload = line[5:].strip()
                         content_delta, thinking_delta = self._parse_sse_event(
-                            line[5:].strip())
+                            payload)
                         if thinking_delta or content_delta:
                             self._emit_stream_delta(
                                 stream_state,
@@ -865,17 +921,26 @@ class AnthropicProvider(LLMProvider):
                                 thinking=thinking_delta)
                         if content_delta:
                             parts.append(content_delta)
+                        # usage counters (incl. prompt-cache reads) accumulate
+                        # from message_start / message_delta events
+                        usage.update(self._parse_sse_usage(payload))
                 finally:
                     self._finish_console_stream()
                 content = "".join(parts)
-                self.log_raw_response(200, {"content": content})
+                self._log_usage(usage)
+                raw_body = {"content": content}
+                if usage:
+                    raw_body["usage"] = usage
+                self.log_raw_response(200, raw_body)
             else:
                 response = self._raw_post(url, data, headers,
                                           timeout=self.timeout)
                 if response.status_code != 200:
                     raise Exception(
                         f"HTTP {response.status_code}: {response.text}")
-                content = self._extract_text(response.json())
+                response_data = response.json()
+                content = self._extract_text(response_data)
+                self._log_usage(response_data.get("usage"))
 
             elapsed = time.time() - start_time
             self.log_response(content, elapsed)
@@ -1505,6 +1570,7 @@ def get_provider(provider_name: Optional[str] = None, config_module=None) -> LLM
             "anthropic", config, "ANTHROPIC_MODEL", 'claude-sonnet-5-5')
         provider = AnthropicProvider(api_key=api_key, model=model, base_url=base_url)
         provider.set_thinking_level(getattr(config, 'ANTHROPIC_THINKING_LEVEL', None))
+        provider.prompt_caching = bool(getattr(config, 'ANTHROPIC_PROMPT_CACHING', True))
 
     elif provider_name == "zhipu":
         base_url, api_key, model = _resolve_provider_config(

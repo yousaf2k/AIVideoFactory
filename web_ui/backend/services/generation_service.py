@@ -29,6 +29,7 @@ from core.project_manager import ProjectManager
 from core.image_generator import generate_images_for_shots
 from core.shot_planner import plan_shots, effective_shots_director
 from core.logger_config import get_logger
+from core.scene_ids import scene_file_tag
 from core import comfyui_servers
 from web_ui.backend.websocket.manager import manager
 from web_ui.backend.models.story import ProjectType
@@ -42,6 +43,15 @@ from web_ui.backend.models.queue import (
     QueueItemStatus
 )
 from web_ui.backend.services.queue_service import get_queue_service
+
+
+def _find_scene(scenes, scene_id):
+    """Find a scene by its scene_id label (text compare; scene_id is an
+    opaque '1'/'2'/... string for new projects, legacy numbers otherwise)."""
+    for scene in scenes or []:
+        if isinstance(scene, dict) and str(scene.get('scene_id')) == str(scene_id):
+            return scene
+    return None
 
 
 class GenerationService:
@@ -182,7 +192,7 @@ class GenerationService:
             except Exception as e:
                 logger.warning(f"Could not interrupt ComfyUI item {item.item_id}: {e}")
 
-    def _track_scene_prompt(self, project_id: str, scene_id: int):
+    def _track_scene_prompt(self, project_id: str, scene_id):
         """Prompt sink for a scene narration render. Narration runs outside the
         queue, so it tracks its ComfyUI prompt itself (see
         _interrupt_scene_narration)."""
@@ -191,7 +201,7 @@ class GenerationService:
                 comfyui_servers.current_server().id, prompt_id)
         return track
 
-    def _interrupt_scene_narration(self, project_id: str, scene_id: int) -> None:
+    def _interrupt_scene_narration(self, project_id: str, scene_id) -> None:
         """Stop the ComfyUI TTS prompt a scene narration is rendering."""
         from core import comfy_client
         tracked = self._scene_comfyui_prompts.get((project_id, scene_id))
@@ -1424,8 +1434,10 @@ class GenerationService:
         logger.info(f"Marked shot {shot_index} in project {project_id} as cancelled.")
         self._wake_up_processor()
 
-    def cancel_scene_narration(self, project_id: str, scene_id: int):
+    def cancel_scene_narration(self, project_id: str, scene_id):
         """Mark a scene narration as cancelled."""
+        # scene_id is a text label ('1', ... / legacy numbers) — compare as text
+        scene_id = str(scene_id)
         if project_id not in self.cancelled_scenes:
             self.cancelled_scenes[project_id] = set()
         self.cancelled_scenes[project_id].add(scene_id)
@@ -1437,7 +1449,7 @@ class GenerationService:
         queued_items = queue_service.get_queue(project_id=project_id)
         running = []  # active items, taken before their status changes
         for item in queued_items:
-            if item.scene_id == scene_id and item.status in [QueueItemStatus.QUEUED, QueueItemStatus.ACTIVE]:
+            if str(item.scene_id) == scene_id and item.status in [QueueItemStatus.QUEUED, QueueItemStatus.ACTIVE]:
                 was_active = item.status == QueueItemStatus.ACTIVE
                 queue_service.mark_cancelled(item.item_id)
                 if was_active:
@@ -1749,7 +1761,7 @@ class GenerationService:
     def add_background_to_queue(
         self,
         project_id: str,
-        scene_id: int,
+        scene_id,
         request: Any
     ) -> list:
         """Add a background generation item to the background queue"""
@@ -1759,22 +1771,22 @@ class GenerationService:
 
         story = self.project_manager.get_story(project_id)
         project_title = self._gemini_chat_title(story, project_id)
-        
-        # Find the scene
+
+        # Find the scene by its scene_id label (text compare)
         scenes = story.get('scenes', [])
         scene = None
         for s in scenes:
-            if s.get('scene_id') == scene_id:
+            if str(s.get('scene_id')) == str(scene_id):
                 scene = s
                 break
-        
+
         scene_name = (scene.get('scene_name') if scene else None) or f"Scene {scene_id}"
 
         item = QueueItem(
             item_id="",  # Will be assigned by QueueService
             project_id=project_id,
             shot_index=None,
-            scene_id=scene_id,
+            scene_id=str(scene_id),
             generation_type=GenerationType.BACKGROUND,
             status=QueueItemStatus.QUEUED,
             progress=0,
@@ -1788,6 +1800,7 @@ class GenerationService:
             seed=getattr(request, 'seed', None),
             image_mode=getattr(request, 'image_model', None),
             image_workflow=getattr(request, 'workflow', None),
+            flow_model=getattr(request, 'flow_model', None),
             background_style=getattr(request, 'background_style', None)
         )
         
@@ -1799,7 +1812,7 @@ class GenerationService:
     def add_scene_music_to_queue(
         self,
         project_id: str,
-        scene_id: int,
+        scene_id,
         request: Any
     ) -> list:
         """Add a scene music generation item to the background queue.
@@ -1816,26 +1829,31 @@ class GenerationService:
         project_title = self._gemini_chat_title(story, project_id)
 
         scenes = (story or {}).get('scenes', [])
-        if scene_id < 0 or scene_id >= len(scenes):
-            raise ValueError(f"Scene index {scene_id} out of range")
-        scene = scenes[scene_id]
+        scene = _find_scene(scenes, scene_id)
+        if scene is None:
+            raise ValueError(f"Scene {scene_id} not found in story")
 
         # Request override wins, then the scene's own music prompt
         music_prompt = getattr(request, 'prompt_override', None) if request else None
         if not music_prompt:
             music_prompt = scene.get('music_prompt')
 
+        # Human-facing fallback name: the scene's array position
+        try:
+            position = scenes.index(scene) + 1
+        except ValueError:
+            position = str(scene_id)
         item = QueueItem(
             item_id="",
             project_id=project_id,
             shot_index=None,
-            scene_id=scene_id,
+            scene_id=str(scene_id),
             generation_type=GenerationType.MUSIC,
             status=QueueItemStatus.QUEUED,
             progress=0,
             priority=60,
             project_title=project_title,
-            scene_name=scene.get('scene_name') or f"Scene {scene_id + 1}",
+            scene_name=scene.get('scene_name') or f"Scene {position}",
             music_mode=getattr(request, 'mode', None) if request else None,
             music_workflow=getattr(request, 'workflow', None) if request else None,
             music_prompt=music_prompt,
@@ -1871,6 +1889,7 @@ class GenerationService:
             image_mode=getattr(request, 'image_mode', None),
             image_workflow=getattr(request, 'image_workflow', None),
             seed=getattr(request, 'seed', None),
+            flow_model=getattr(request, 'flow_model', None),
             gemini_mode=self._resolve_gemini_mode(request),
             background_style=getattr(request, 'background_style', None),
             status=QueueItemStatus.QUEUED,
@@ -2903,7 +2922,7 @@ class GenerationService:
 
             music_dir = self.project_manager.get_music_dir(project_id)
             os.makedirs(music_dir, exist_ok=True)
-            version = self._get_next_music_version(music_dir, shot_index, kind='shot')
+            version = self._get_next_music_version(music_dir, scene_file_tag(shot_index), kind='shot')
             output_path = os.path.join(music_dir, f"shot_{shot_index:03d}_{version:03d}.mp3")
 
             if resolved_mode == 'geminiweb':
@@ -3063,6 +3082,10 @@ class GenerationService:
         else:
             logger.warning(f"Music workflow '{wf_key}' has no seed node; seed {seed} not applied")
 
+        # Per-workflow saved Steps override (workflow_steps.json)
+        from core.workflow_steps import apply_saved_steps
+        apply_saved_steps(wf, wf_info, 'music', wf_key)
+
         # Submit to ComfyUI
         result = submit(wf)
         prompt_id = result.get('prompt_id')
@@ -3125,7 +3148,7 @@ class GenerationService:
             raise RuntimeError(f"Music output file not found: {source_path}")
 
         # Save as versioned mp3
-        version = self._get_next_music_version(music_dir, shot_index, kind='shot')
+        version = self._get_next_music_version(music_dir, scene_file_tag(shot_index), kind='shot')
         mp3_path = os.path.join(music_dir, f"shot_{shot_index:03d}_{version:03d}.mp3")
         self._convert_music_to_mp3(source_path, mp3_path)
 
@@ -3139,19 +3162,20 @@ class GenerationService:
 
         return mp3_path
 
-    def _get_next_music_version(self, music_dir: str, index: int, kind: str = None) -> int:
+    def _get_next_music_version(self, music_dir: str, index_tag: str, kind: str = None) -> int:
         """Find the next available version number for shot/scene music.
 
         Scans for existing files like shot_001_001.mp3 / scene_001_001.mp3
         (any supported audio extension — uploads keep their original format).
-        kind scopes the counter to 'shot' or 'scene' (None = either).
-        Returns the next version number (starting from 1).
+        index_tag is the file tag of the owner (shot index / scene_file_tag
+        of the scene_id). kind scopes the counter to 'shot' or 'scene'
+        (None = either). Returns the next version number (starting from 1).
         """
         max_version = 0
         if os.path.isdir(music_dir):
             prefix = kind if kind in ('shot', 'scene') else '(?:shot|scene)'
             version_re = re.compile(
-                rf"{prefix}_{index:03d}_(\d+)\.(?:mp3|wav|ogg|m4a|aac|flac)$", re.IGNORECASE)
+                rf"{prefix}_{index_tag}_(\d+)\.(?:mp3|wav|ogg|m4a|aac|flac)$", re.IGNORECASE)
             for filename in os.listdir(music_dir):
                 match = version_re.match(filename)
                 if match:
@@ -3176,13 +3200,13 @@ class GenerationService:
             raise RuntimeError(f"Failed to convert music output to mp3: {proc.stderr.decode(errors='ignore')[:300]}")
         return mp3_path
 
-    def save_uploaded_music(self, project_id: str, kind: str, index: int,
+    def save_uploaded_music(self, project_id: str, kind: str, index_tag: str,
                             original_filename: str, content: bytes):
         """Save an uploaded music file as the next versioned music asset.
 
-        kind: 'shot' or 'scene'; index is the 1-based display index used in
-        filenames (shot index / scene display index). The original extension
-        is preserved. Returns (abs_path, rel_path).
+        kind: 'shot' or 'scene'; index_tag is the owner's file tag used in
+        filenames (shot index / scene_file_tag of the scene_id). The original
+        extension is preserved. Returns (abs_path, rel_path).
         """
         ext = os.path.splitext(original_filename or '')[1].lower()
         if ext not in ('.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac'):
@@ -3190,15 +3214,15 @@ class GenerationService:
 
         music_dir = self.project_manager.get_music_dir(project_id)
         os.makedirs(music_dir, exist_ok=True)
-        version = self._get_next_music_version(music_dir, index, kind=kind)
-        filename = f"{kind}_{index:03d}_{version:03d}{ext}"
+        version = self._get_next_music_version(music_dir, index_tag, kind=kind)
+        filename = f"{kind}_{index_tag}_{version:03d}{ext}"
         abs_path = os.path.join(music_dir, filename)
         with open(abs_path, 'wb') as f:
             f.write(content)
         return abs_path, self.project_manager.relativize_path(abs_path)
 
     async def regenerate_scene_music(
-        self, project_id: str, scene_id: int,
+        self, project_id: str, scene_id,
         mode: Optional[str] = None,
         workflow: Optional[str] = None,
         prompt_override: Optional[str] = None,
@@ -3218,10 +3242,9 @@ class GenerationService:
                 story_data = json.load(f)
 
             scenes = story_data.get('scenes', [])
-            if scene_id < 0 or scene_id >= len(scenes):
-                raise ValueError(f"Scene index {scene_id} out of range")
-
-            scene = scenes[scene_id]
+            scene = _find_scene(scenes, scene_id)
+            if scene is None:
+                raise ValueError(f"Scene {scene_id} not found in story")
 
             if not force and scene.get('music_generated', False) and scene.get('music_path'):
                 logger.info(f"Scene {scene_id} already has music, skipping")
@@ -3251,9 +3274,9 @@ class GenerationService:
 
             music_dir = self.project_manager.get_music_dir(project_id)
             os.makedirs(music_dir, exist_ok=True)
-            display_index = scene_id + 1
+            display_index = scene_file_tag(scene_id)
             version = self._get_next_music_version(music_dir, display_index, kind='scene')
-            output_path = os.path.join(music_dir, f"scene_{display_index:03d}_{version:03d}.mp3")
+            output_path = os.path.join(music_dir, f"scene_{display_index}_{version:03d}.mp3")
 
             if resolved_mode == 'geminiweb':
                 from core.geminiweb_music_generator import generate_music_geminiweb
@@ -3277,7 +3300,7 @@ class GenerationService:
                 # index/display_index-derived numbering for the version helper.
                 scene_duration = scene.get('scene_duration')
                 version = self._get_next_music_version(music_dir, display_index, kind='scene')
-                mp3_path = os.path.join(music_dir, f"scene_{display_index:03d}_{version:03d}.mp3")
+                mp3_path = os.path.join(music_dir, f"scene_{display_index}_{version:03d}.mp3")
 
                 if workflow:
                     wf_key = workflow
@@ -3338,6 +3361,10 @@ class GenerationService:
                 if inject_seed(wf, seed_node_id, seed):
                     logger.info(f"Music seed for scene {scene_id}: {seed} (node {seed_node_id})")
 
+                # Per-workflow saved Steps override (workflow_steps.json)
+                from core.workflow_steps import apply_saved_steps
+                apply_saved_steps(wf, wf_info, 'music', wf_key)
+
                 from core.comfy_client import submit, async_wait_for_prompt_completion_with_progress, get_output_file_path
 
                 result = submit(wf)
@@ -3391,10 +3418,9 @@ class GenerationService:
             rel_path = self.project_manager.relativize_path(final_path)
 
             def set_scene_music(story_data):
-                scenes = story_data.get('scenes', [])
-                if scene_id < 0 or scene_id >= len(scenes):
-                    raise ValueError(f"Scene index {scene_id} out of range")
-                scene = scenes[scene_id]
+                scene = _find_scene(story_data.get('scenes', []), scene_id)
+                if scene is None:
+                    raise ValueError(f"Scene {scene_id} not found in story")
                 scene['music_path'] = rel_path
                 scene['music_generated'] = True
                 # Pin the ComfyUI seed that produced this music (None for
@@ -3530,6 +3556,10 @@ class GenerationService:
             logger.info(f"Sound FX seed for shot {shot_index}: {seed} (node {seed_node_id})")
         else:
             logger.warning(f"Sound FX workflow '{wf_key}' has no seed node; seed {seed} not applied")
+
+        # Per-workflow saved Steps override (workflow_steps.json)
+        from core.workflow_steps import apply_saved_steps
+        apply_saved_steps(wf, wf_info, 'soundfx', wf_key)
 
         # Submit to ComfyUI
         result = submit(wf)
@@ -4068,7 +4098,7 @@ class GenerationService:
         return results
 
     async def generate_scene_background(
-        self, project_id: str, scene_id: int, set_prompt: str,
+        self, project_id: str, scene_id, set_prompt: str,
         prompt: Optional[str] = None,
         negative_prompt: Optional[str] = None,
         seed: Optional[int] = None,
@@ -4174,7 +4204,7 @@ class GenerationService:
                 GenerationType.BACKGROUND,
                 None,  # gemini_mode
                 backgrounds_dir,  # output dir: project backgrounds/
-                f"background_{scene_id:03d}_%03d.png",  # filename pattern
+                f"background_{scene_file_tag(scene_id)}_%03d.png",  # filename pattern (tag from scene_id)
                 # Background reference sheets are always landscape 16:9 by
                 # spec, regardless of the project's aspect ratio.
                 aspect_ratio="16:9",
@@ -4229,7 +4259,7 @@ class GenerationService:
             raise
 
     async def regenerate_scene_narration(
-        self, project_id: str, scene_id: int,
+        self, project_id: str, scene_id,
         tts_method: Optional[str] = None,
         tts_workflow: Optional[str] = None,
         voice: Optional[str] = None,
@@ -4242,6 +4272,8 @@ class GenerationService:
         import json
 
         try:
+            # scene_id is a text label — keep identity sets str-keyed
+            scene_id = str(scene_id)
             # Clear cancellation for this scene
             if project_id in self.cancelled_scenes and scene_id in self.cancelled_scenes[project_id]:
                 self.cancelled_scenes[project_id].remove(scene_id)
@@ -4251,12 +4283,11 @@ class GenerationService:
             story_path = os.path.join(project_dir, "story.json")
             with open(story_path, 'r', encoding='utf-8') as f:
                 story_data = json.load(f)
-            
+
             scenes = story_data.get('scenes', [])
-            if scene_id < 0 or scene_id >= len(scenes):
-                raise ValueError(f"Scene index {scene_id} out of range")
-            
-            scene = scenes[scene_id]
+            scene = _find_scene(scenes, scene_id)
+            if scene is None:
+                raise ValueError(f"Scene {scene_id} not found in story")
             text = scene.get('narration', '')
             if not text:
                 raise ValueError(f"Scene {scene_id} has no narration text")
@@ -4313,10 +4344,9 @@ class GenerationService:
                 rel_path = result["rel_path"]
 
                 def set_scene_narration(story_data):
-                    scenes = story_data.get('scenes', [])
-                    if scene_id < 0 or scene_id >= len(scenes):
-                        raise ValueError(f"Scene index {scene_id} out of range")
-                    scene = scenes[scene_id]
+                    scene = _find_scene(story_data.get('scenes', []), scene_id)
+                    if scene is None:
+                        raise ValueError(f"Scene {scene_id} not found in story")
                     scene['narration_path'] = rel_path
                     # Pin the ComfyUI seed that produced this narration
                     if seed is not None:
@@ -4529,7 +4559,7 @@ class GenerationService:
     async def generate_thumbnail(
         self, project_id: str, aspect_ratio: str = "16:9", force: bool = False,
         image_mode: str = None, image_workflow: str = None, seed: int = None,
-        is_poster: bool = False
+        is_poster: bool = False, flow_model: str = None
     ) -> str:
         """Enqueue a thumbnail generation task"""
         try:
@@ -4554,6 +4584,7 @@ class GenerationService:
                 image_mode=image_mode,
                 image_workflow=image_workflow,
                 seed=seed,
+                flow_model=flow_model,
                 priority=50, # Thumbnails usually higher priority than shots
                 project_title=project_meta.get('title', 'Project Thumbnail')
             )
@@ -4621,7 +4652,8 @@ class GenerationService:
                 workflow_name=item.image_workflow,
                 seed=item.seed,
                 step_progress_callback=on_step_progress,
-                project_title=thumbnail_title
+                project_title=thumbnail_title,
+                flow_model=item.flow_model
             )
             
             if not result_path:
@@ -4668,7 +4700,9 @@ class GenerationService:
         """
         ext_pattern = r"\.(?:png|jpe?g|webp|gif|bmp)$"
         if generation_type == GenerationType.BACKGROUND:
-            version_re = re.compile(rf"background_{shot_index:03d}_(\d+){ext_pattern}", re.IGNORECASE)
+            # scene_id label ('1', '2', ... / legacy numbers) — tag it like
+            # the filename pattern in generate_scene_background does
+            version_re = re.compile(rf"background_{scene_file_tag(shot_index)}_(\d+){ext_pattern}", re.IGNORECASE)
         elif variant:
             version_re = re.compile(rf"shot_{shot_index:03d}_{re.escape(variant)}_(\d+){ext_pattern}", re.IGNORECASE)
         else:
@@ -5070,6 +5104,10 @@ class GenerationService:
                 else:
                     logger.warning(f"Video workflow '{workflow_name}' has no seed node; seed {seed} not applied")
 
+                # Per-workflow saved Steps override (workflow_steps.json)
+                from core.workflow_steps import apply_saved_steps
+                apply_saved_steps(wf, workflow_config, 'video', workflow_name)
+
                 # Submit to ComfyUI
                 result = submit(wf)
                 prompt_id = result.get('prompt_id')
@@ -5242,6 +5280,10 @@ class GenerationService:
         from core.workflow_loader import inject_seed
         inject_seed(wf, seed_node_id, seed)
         logger.info(f"FLFI2V video generation using seed: {seed} (node {seed_node_id})")
+
+        # Per-workflow saved Steps override (workflow_steps.json)
+        from core.workflow_steps import apply_saved_steps
+        apply_saved_steps(wf, workflow_config, 'video', workflow_name)
 
         # Inject images based on variant
         from core.comfy_client import prepare_comfyui_input_image

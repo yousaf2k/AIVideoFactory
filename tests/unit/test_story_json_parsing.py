@@ -106,26 +106,38 @@ class TestParseStoryJsonWithRetry:
 
 
 class TestNormalizeSceneIds:
-    def test_reindexes_llm_one_based_ids(self):
+    def test_never_renumbers_existing_ids(self):
+        """scene_id is a stable label: unique stored ids survive untouched,
+        legacy 0-based numbers included."""
         story = {"scenes": [{"scene_id": 1, "location": "a"},
                             {"scene_id": 2, "location": "b"},
                             {"scene_id": 3, "location": "c"}]}
         normalize_scene_ids(story)
-        assert [s["scene_id"] for s in story["scenes"]] == [0, 1, 2]
+        assert [s["scene_id"] for s in story["scenes"]] == [1, 2, 3]
+
+        legacy = {"scenes": [{"scene_id": 0, "location": "a"},
+                             {"scene_id": 1, "location": "b"}]}
+        normalize_scene_ids(legacy)
+        assert [s["scene_id"] for s in legacy["scenes"]] == [0, 1]
 
     def test_keeps_scene_fields(self):
         story = {"scenes": [{"scene_id": 7, "location": "a",
                              "background_image_path": "backgrounds/background_001_001.png"}]}
         normalize_scene_ids(story)
         scene = story["scenes"][0]
-        assert scene["scene_id"] == 0
+        assert scene["scene_id"] == 7
         assert scene["background_image_path"] == "backgrounds/background_001_001.png"
 
-    def test_fills_missing_ids_and_tolerates_junk(self):
-        story = {"scenes": [{"location": "a"}, {"scene_id": 5}, "junk", None]}
+    def test_fills_missing_ids_and_dedupes(self):
+        story = {"scenes": [{"location": "a"}, {"scene_id": 5}, "junk", None,
+                            {"scene_id": 5, "location": "dupe"}]}
         normalize_scene_ids(story)
-        assert story["scenes"][0]["scene_id"] == 0
-        assert story["scenes"][1]["scene_id"] == 1
+        # fills count above every existing numeric id (5 -> 6, then 7)
+        assert story["scenes"][0]["scene_id"] == "6"
+        assert story["scenes"][1]["scene_id"] == 5
+        assert story["scenes"][2] == "junk"  # non-dict entries are skipped
+        assert story["scenes"][3] is None
+        assert story["scenes"][4]["scene_id"] == "7"  # duplicate reassigned
 
     def test_safe_on_degenerate_input(self):
         assert normalize_scene_ids({}) == {}

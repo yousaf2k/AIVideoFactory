@@ -146,7 +146,7 @@ After the two passes the pipeline checks its own result with plain Python; each 
 ```mermaid
 flowchart TD
     START(["story dict after Pass 2<br/>title · style · master_script merged"]) --> TL{"target_length given?"}
-    TL -->|yes| DUR["total_duration = target<br/>validate_and_adjust_scene_durations()<br/>within 15% of target → kept<br/>otherwise every scene is rescaled proportionally<br/>normalize_scene_ids()"]
+    TL -->|yes| DUR["total_duration = target<br/>validate_and_adjust_scene_durations()<br/>within 15% of target → kept<br/>otherwise every scene is rescaled proportionally<br/>assign_scene_ids() — fresh stories get stable text labels '1', '2', …"]
     TL -->|"no — scene ids are normalised<br/>after the dialogue step"| FIN
     DUR --> FIN["finalize_story_dialogue()"]
     FIN --> MOVIE{"director family<br/>is movie?"}
@@ -183,7 +183,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    IN(["plan_shots(scene graph + characters,<br/>or the full story JSON)"]) --> PREP["scene_id = position in the list<br/>characters_block = build_characters_block()<br/>canonicalize_scene_cast() — scene names matched<br/>to the story cast and props<br/>base_override — r2v · r2v_singularity · t2v base (none for i2v)"]
+    IN(["plan_shots(scene graph + characters,<br/>or the full story JSON)"]) --> PREP["missing scene_ids are filled (stored labels kept)<br/>characters_block = build_characters_block()"<br/>canonicalize_scene_cast() — scene names matched<br/>to the story cast and props<br/>base_override — r2v · r2v_singularity · t2v base (none for i2v)"]
     PREP --> HASDUR{"scenes carry<br/>scene_duration / scene_length?"}
     HASDUR -->|yes| DUR["duration-driven<br/>the LLM chooses the shot count<br/>and clip lengths per scene"]
     HASDUR -->|no| HASMAX{"max_shots given?"}
@@ -380,7 +380,7 @@ sequenceDiagram
     Note over SP,API: thinking at the configured level
 
     C->>+SP: plan_shots(scenes, shots_director, …)
-    SP->>SP: scene_id = position<br/>canonicalize_scene_cast()<br/>base_override for r2v / t2v
+    SP->>SP: fill missing scene_id labels<br/>canonicalize_scene_cast()<br/>base_override for r2v / t2v
     SP->>SP: build the planning instruction<br/>get_llm_tuning()
 
     alt one batch — scene count at most batch_size
@@ -479,3 +479,14 @@ The story builders and the shot planner are shared by all web entry points.
 | Planning mode | Scenes keep their `scene_duration`, so duration-driven planning applies; max shots / shots-per-scene come from the project settings |
 
 After planning, the web path merges the shots' prop names into `story.props` (`sync_story_props`) and re-attaches the characters' reference images to the new shots.
+
+
+> **Scene-id convention:** `scene_id` is a stable text label, not an array
+> position. New projects label scenes `"1"`, `"2"`, … (1-based); legacy
+> projects keep their stored 0-based numbers. Labels are assigned once at
+> story creation (`assign_scene_ids`) and never renumbered afterwards —
+> `normalize_scene_ids` only fills missing or duplicate labels. Everything
+> downstream (shots, backgrounds `background_<tag>`, narration/music
+> `scene_<tag>_…`) joins by value and derives file names via
+> `core.scene_ids.scene_file_tag` (numeric labels zero-pad to three digits:
+> `0`→`000`, `"1"`→`001`, `"A"`→`A`).

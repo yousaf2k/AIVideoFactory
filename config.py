@@ -186,6 +186,12 @@ ANTHROPIC_BASE_URL = os.getenv("ANTHROPIC_BASE_URL", "")
 # Request timeout override (0 = LLM_TIMEOUT -> 300s hard default)
 ANTHROPIC_TIMEOUT = int(os.getenv("ANTHROPIC_TIMEOUT", "0"))
 
+# Prompt caching (ephemeral) on Claude Messages requests: the server caches
+# the request prefix, so repeat calls with the same leading content read it
+# back cheaper/faster. Watch usage.cache_read_input_tokens in the raw
+# response log to confirm hits.
+ANTHROPIC_PROMPT_CACHING = os.getenv("ANTHROPIC_PROMPT_CACHING", "true").strip().lower() in ("1", "true", "yes", "on")
+
 # ==========================================
 # ZHIPU CONFIGURATION
 # ==========================================
@@ -581,6 +587,13 @@ MAX_SHOT_DURATION = 15
 # ==========================================
 # Auto-discover any new video workflows in the workflow/video directory
 # Uses Node Title Tags (e.g., "[prompt]", "[image_in]", "[video_out]") or smart heuristics
+try:
+    # Steps-node detection for the per-workflow Steps override (API-format
+    # workflows only; UI-format conversion drops widget literals, so legacy
+    # UI files expose no overridable steps)
+    from core.workflow_loader import detect_steps_nodes as _detect_steps_nodes
+except Exception:
+    _detect_steps_nodes = None
 _video_workflow_dir = resolve_path("workflow/video")
 if os.path.exists(_video_workflow_dir):
     for _wf_file in os.listdir(_video_workflow_dir):
@@ -767,6 +780,10 @@ if os.path.exists(_video_workflow_dir):
                     if not _seed_node_id and _seed_candidates:
                         _seed_node_id = _seed_candidates[0]
 
+                    # Steps: [steps] tag wins; fall back to sampler nodes with
+                    # a steps input (literal or traced through a link)
+                    _steps_targets = _detect_steps_nodes(_wf_nodes) if _detect_steps_nodes else []
+
                     # Duration: title tag wins; fall back to a lone PrimitiveFloat
                     # (e.g. the MiniMax H3 seconds input feeding its frame-count math node)
                     if not _duration_node_id and len(_primitive_float_candidates) == 1:
@@ -788,6 +805,9 @@ if os.path.exists(_video_workflow_dir):
                     if _wan_video_node_id: _detected_wf["wan_video_node_id"] = _wan_video_node_id
                     if _seed_node_id: _detected_wf["seed_node_id"] = _seed_node_id
                     if _duration_node_id: _detected_wf["duration_node_id"] = _duration_node_id
+                    if _steps_targets:
+                        _detected_wf["steps_targets"] = _steps_targets
+                        _detected_wf["steps_default"] = _steps_targets[0]["default"]
 
                     # Reference-to-video workflows: refs wire through [ref_N] slots;
                     # the single-image / first-last image mappings don't apply
@@ -1040,6 +1060,13 @@ if os.path.exists(_image_workflow_dir):
                         "ipadapter_node_id": _ipadapter_node_id,
                         "description": f"Auto-detected image workflow: {_wf_key}"
                     }
+
+                    # Steps: [steps] tag wins; fall back to sampler nodes with
+                    # a steps input (literal or traced through a link)
+                    _steps_targets = _detect_steps_nodes(_wf_nodes) if _detect_steps_nodes else []
+                    if _steps_targets:
+                        IMAGE_WORKFLOWS[_wf_key]["steps_targets"] = _steps_targets
+                        IMAGE_WORKFLOWS[_wf_key]["steps_default"] = _steps_targets[0]["default"]
                         
                 except Exception as e:
                     # Skip unparseable files but surface why - a silent skip here
@@ -1115,7 +1142,8 @@ VIDEO_FPS = 16
 # Default uses same as images for compatibility
 VIDEO_ASPECT_RATIO = os.getenv("VIDEO_ASPECT_RATIO", "16:9")
 
-# Video resolution (options: "512", "720", "1024", "1080", "1280" "2048")
+# Video resolution (options: "512", "720", "1024", "1080", "1280", "2048",
+# or p-labels "120p"/"240p"/"480p"/"720p"/"1080p")
 # For landscape: width = resolution, height calculated from aspect ratio
 # For portrait: height = resolution, width calculated from aspect ratio
 VIDEO_RESOLUTION = os.getenv("VIDEO_RESOLUTION", "1280")  # 720p HD (1280x720 for 16:9)
@@ -1465,6 +1493,13 @@ if os.path.exists(_tts_workflow_dir):
                     "description": f"Auto-detected TTS workflow: {_wf_key}"
                 }
 
+                # Steps: [steps] tag wins; fall back to sampler nodes with a
+                # steps input (literal or traced through a link)
+                _steps_targets = _detect_steps_nodes(_wf_nodes) if _detect_steps_nodes else []
+                if _steps_targets:
+                    TTS_WORKFLOWS[_wf_key]["steps_targets"] = _steps_targets
+                    TTS_WORKFLOWS[_wf_key]["steps_default"] = _steps_targets[0]["default"]
+
         except Exception:
             # Silently skip unparseable files
             pass
@@ -1588,6 +1623,13 @@ if os.path.exists(_soundfx_workflow_dir):
                         "seed_node_id": _seed_node_id,
                         "description": f"Auto-detected soundfx workflow: {_wf_key}"
                     }
+
+                    # Steps: [steps] tag wins; fall back to sampler nodes with
+                    # a steps input (literal or traced through a link)
+                    _steps_targets = _detect_steps_nodes(_wf_nodes) if _detect_steps_nodes else []
+                    if _steps_targets:
+                        SOUNDFX_WORKFLOWS[_wf_key]["steps_targets"] = _steps_targets
+                        SOUNDFX_WORKFLOWS[_wf_key]["steps_default"] = _steps_targets[0]["default"]
                         
                 except Exception as e:
                     # Silently skip unparseable files
@@ -1740,6 +1782,13 @@ if os.path.exists(_music_workflow_dir):
                             "seed_node_id": _seed_node_id,
                             "description": f"Auto-detected music workflow: {_wf_key}"
                         }
+
+                        # Steps: [steps] tag wins; fall back to sampler nodes
+                        # with a steps input (literal or traced through a link)
+                        _steps_targets = _detect_steps_nodes(_wf_nodes) if _detect_steps_nodes else []
+                        if _steps_targets:
+                            MUSIC_WORKFLOWS[_wf_key]["steps_targets"] = _steps_targets
+                            MUSIC_WORKFLOWS[_wf_key]["steps_default"] = _steps_targets[0]["default"]
 
                 except Exception as e:
                     # Silently skip unparseable files

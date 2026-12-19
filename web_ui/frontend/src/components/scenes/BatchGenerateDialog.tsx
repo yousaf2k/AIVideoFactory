@@ -8,7 +8,7 @@
  * prompt, a prop an image_prompt, a scene a set_prompt (or location on r2v)
  * for backgrounds, a music_prompt for music, and narration text for TTS.
  */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Dialog,
@@ -18,10 +18,13 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { sceneDisplayNumber } from '@/lib/sceneIds';
 import { GenerationDialog, type GenerationConfig } from '@/components/shots/GenerationDialog';
 import { api } from '@/services/api';
 import { useConfig } from '@/hooks/useDirectors';
 import { SeedInput } from '@/components/ui/seed-input';
+import { StepsInput } from '@/components/ui/steps-input';
+import { useStepsField, useWorkflowSteps } from '@/hooks/useWorkflowSteps';
 import { Story } from '@/types';
 import { ProjectType } from '@/types';
 import { toast } from 'sonner';
@@ -255,6 +258,7 @@ export default function BatchGenerateDialog({
       gemini_mode: imageCfg?.gemini_mode,
       gemini_model: imageCfg?.gemini_model,
       gemini_thinking: imageCfg?.gemini_thinking,
+      flow_model: imageCfg?.mode === "flow" ? imageCfg?.flow_model : undefined,
       template: characterTemplate !== 'none' ? characterTemplate : undefined,
       template_values: templateValues,
     });
@@ -299,12 +303,13 @@ export default function BatchGenerateDialog({
             seed,
             workflow: imageCfg?.workflow,
             image_model: imageCfg?.mode,
+            flow_model: imageCfg?.mode === "flow" ? imageCfg?.flow_model : undefined,
             template: backgroundTemplate !== 'none' ? backgroundTemplate : undefined,
             template_values: templateValues,
           });
           ok++;
         } catch {
-          failures.push(`scene background #${t.sceneId + 1}`);
+          failures.push(`scene background #${sceneDisplayNumber(story.scenes, t.sceneId) ?? t.sceneId}`);
         }
       }
       if (ok) parts.push(`${ok} background${ok > 1 ? 's' : ''}`);
@@ -322,7 +327,7 @@ export default function BatchGenerateDialog({
           });
           ok++;
         } catch {
-          failures.push(`scene music #${t.sceneId + 1}`);
+          failures.push(`scene music #${sceneDisplayNumber(story.scenes, t.sceneId) ?? t.sceneId}`);
         }
       }
       if (ok) parts.push(`${ok} scene music track${ok > 1 ? 's' : ''}`);
@@ -539,6 +544,15 @@ function VoiceOptionsDialog({
   const ttsWorkflows = globalConfig?.available_tts_workflows?.length
     ? globalConfig.available_tts_workflows
     : ['default'];
+  // Per-workflow TTS Steps override (saved server-side in workflow_steps.json)
+  const { data: stepsMap } = useWorkflowSteps();
+  const ttsSteps = useStepsField(stepsMap, 'tts', globalConfig);
+
+  useEffect(() => {
+    if (!open) return;
+    ttsSteps.sync(method === 'comfyui' ? workflow : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, method, workflow, stepsMap, ttsSteps.sync]);
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
@@ -577,6 +591,15 @@ function VoiceOptionsDialog({
                     ))}
                   </SelectContent>
                 </Select>
+                {ttsSteps.hasSteps && (
+                  <StepsInput
+                    label=""
+                    value={ttsSteps.value}
+                    onChange={ttsSteps.setSteps}
+                    defaultValue={ttsSteps.defaultSteps}
+                    hint="Saved for this workflow; the arrow button restores the workflow default."
+                  />
+                )}
                 <SeedInput
                   label=""
                   value={seed}
@@ -624,7 +647,11 @@ function VoiceOptionsDialog({
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button
-            onClick={() => onSubmit({ method, workflow, voice, seed: method === 'comfyui' && seed !== '' ? seed : undefined })}
+            onClick={async () => {
+              // Persist pending Steps edits before the backend picks the workflow up
+              await ttsSteps.flush();
+              onSubmit({ method, workflow, voice, seed: method === 'comfyui' && seed !== '' ? seed : undefined });
+            }}
             disabled={executing}
           >
             {executing ? (

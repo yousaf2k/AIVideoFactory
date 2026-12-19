@@ -62,7 +62,7 @@ Respond with a single valid JSON object only — no commentary before or after i
   ],
   "scenes": [
     {
-      "scene_id": 0,
+      "scene_id": "1",
       "location": "Short name of the setting",
       "characters": "Who is in the scene",
       "action": "What happens in this scene",

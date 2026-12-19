@@ -526,7 +526,7 @@ async def upload_shot_music(project_id: str, shot_id_or_index: str, file: Upload
         shot, shot_index = await _resolve_shot(project_id, shot_id_or_index)
         content = await file.read()
         abs_path, rel_path = generation_service.save_uploaded_music(
-            project_id, 'shot', shot_index, file.filename, content)
+            project_id, 'shot', f"{shot_index:03d}", file.filename, content)
 
         def modify_shot(shots):
             target = shots[shot_index - 1]

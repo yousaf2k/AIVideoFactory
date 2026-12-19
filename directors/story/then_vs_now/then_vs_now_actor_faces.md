@@ -54,7 +54,7 @@ Group characters into unique logical scenes. Each actor must have exactly 1 scen
   },
   "scenes": [
     {
-      "scene_id": 0,
+      "scene_id": "1",
       "scene_name": "[Actor Name] Transition",
       "location": "White Studio Background",
       "set_prompt": "Pure white studio background, seamless white infinity cove. STRAIGHT-ON EYE-LEVEL CAMERA, PERFECTLY CENTERED SYMMETRICAL FRAMING. Studio lighting. Rendering style: Ultra-realistic, photorealistic textures.",
@@ -68,7 +68,7 @@ Group characters into unique logical scenes. Each actor must have exactly 1 scen
   "characters": [
     {
       "name": "[Actor Name]",
-      "scene_id": 0,
+      "scene_id": "1",
       "then_age": 25,
       "now_age": 55,
       "then_prompt": "Strictly close-up portrait of older [Actor Name] today, featuring [Custom visual description of their current aged face, hair color, wrinkles, etc.]. ONLY the face, neck, and shoulders are visible. Pure white studio background. STRAIGHT-ON EYE-LEVEL CAMERA, PERFECTLY CENTERED. Photorealistic.",

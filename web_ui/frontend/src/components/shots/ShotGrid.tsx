@@ -40,6 +40,7 @@ import {
   Play,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { sceneDisplayNumber } from "@/lib/sceneIds";
 import { toast } from "sonner";
 import { useProgress } from "@/hooks/useProgress";
 import { Button } from "@/components/ui/button";
@@ -86,12 +87,12 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
     "image" | "video" | "both" | "narration" | null
   >(null);
   const [showSceneMoveModal, setShowSceneMoveModal] = useState(false);
-  const [targetMoveScene, setTargetMoveScene] = useState<number | null>(null);
+  const [targetMoveScene, setTargetMoveScene] = useState<number | string | null>(null);
   const [generatingIndices, setGeneratingIndices] = useState<Set<number>>(
     new Set(),
   );
   const [queuedIndices, setQueuedIndices] = useState<Set<number>>(new Set());
-  const [generatingScenes, setGeneratingScenes] = useState<Set<number>>(new Set());
+  const [generatingScenes, setGeneratingScenes] = useState<Set<number | string>>(new Set());
   const queryClient = useQueryClient();
   const updateShotsMutation = useUpdateShots(projectId);
   const { data: project } = useProject(projectId);
@@ -110,17 +111,17 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
   >(null);
   const [isGroupingEnabled, setIsGroupingEnabled] = useState(true);
   const [activeSceneTab, setActiveSceneTab] = useState<string | "all">("all");
-  const [expandedScenes, setExpandedScenes] = useState<Record<number, boolean>>({});
+  const [expandedScenes, setExpandedScenes] = useState<Record<string, boolean>>({});
   const [previewConfig, setPreviewConfig] = useState<{
     title: string;
     subtitle?: string;
     shots: Shot[];
   } | null>(null);
 
-  const toggleSceneExpansion = (idx: number) => {
+  const toggleSceneExpansion = (sceneKey: string) => {
     setExpandedScenes((prev) => ({
       ...prev,
-      [idx]: !prev[idx],
+      [sceneKey]: !prev[sceneKey],
     }));
   };
 
@@ -147,12 +148,12 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
 
   // Opens the insert modal; when inserting relative to an existing shot the
   // new shot inherits its scene, otherwise it defaults to the first scene.
-  const openInsertModal = (position: number, referenceSceneId?: number | null) => {
+  const openInsertModal = (position: number, referenceSceneId?: number | string | null) => {
     const defaultSceneId =
       referenceSceneId !== undefined && referenceSceneId !== null
         ? referenceSceneId
         : scenes && scenes.length > 0
-          ? 0
+          ? scenes[0].scene_id ?? null
           : null;
     setNewShotData((prev) => ({ ...prev, scene_id: defaultSceneId }));
     setInsertModalConfig({ position });
@@ -364,9 +365,8 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
     }
 
     if (isGroupingEnabled && activeSceneTab !== "all") {
-      const sceneDisplayIdx = parseInt(activeSceneTab);
-      const targetSceneId = sceneDisplayIdx - 1;
-      result = result.filter((s) => (s.scene_id ?? -1) === targetSceneId);
+      // activeSceneTab holds the scene's scene_id label — compare as text
+      result = result.filter((s) => String(s.scene_id ?? -1) === activeSceneTab);
     }
 
     return result;
@@ -380,23 +380,23 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
     // Pre-populate groups with the relevant scenes to ensure headers show even if empty
     if (scenes && scenes.length > 0) {
       if (activeSceneTab === "all") {
-        scenes.forEach((_, idx) => {
-          groups[idx] = [];
+        scenes.forEach((scene, idx) => {
+          groups[String(scene.scene_id ?? `idx${idx}`)] = [];
         });
       } else {
-        const sceneDisplayIdx = parseInt(activeSceneTab);
-        if (!isNaN(sceneDisplayIdx)) {
-          groups[sceneDisplayIdx - 1] = [];
-        }
+        groups[activeSceneTab] = [];
       }
     }
 
     filteredShots.forEach((shot) => {
-      const sceneIdx = shot.scene_id ?? "unassigned";
-      if (!groups[sceneIdx]) {
-        groups[sceneIdx] = [];
+      const sceneKey =
+        shot.scene_id === undefined || shot.scene_id === null
+          ? "unassigned"
+          : String(shot.scene_id);
+      if (!groups[sceneKey]) {
+        groups[sceneKey] = [];
       }
-      groups[sceneIdx].push(shot);
+      groups[sceneKey].push(shot);
     });
     return groups;
   }, [filteredShots, isGroupingEnabled, scenes]);
@@ -408,8 +408,7 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
   // "All Scenes" / ungrouped) for continuous video preview
   const activeTabPreviewShots = useMemo(() => {
     if (isGroupingEnabled && activeSceneTab !== "all") {
-      const targetSceneId = parseInt(activeSceneTab) - 1;
-      return shots.filter((s) => (s.scene_id ?? -1) === targetSceneId);
+      return shots.filter((s) => String(s.scene_id ?? -1) === activeSceneTab);
     }
     return shots;
   }, [shots, isGroupingEnabled, activeSceneTab]);
@@ -421,10 +420,10 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
 
   const openPreviewForCurrentTab = () => {
     if (isGroupingEnabled && activeSceneTab !== "all") {
-      const sceneIdx = parseInt(activeSceneTab) - 1;
-      const scene = scenes?.[sceneIdx];
+      const scene = scenes?.find((sc) => String(sc.scene_id) === activeSceneTab) ?? null;
+      const sceneNum = scene ? sceneDisplayNumber(scenes, scene.scene_id) : null;
       setPreviewConfig({
-        title: `Scene ${sceneIdx + 1} Preview`,
+        title: sceneNum !== null ? `Scene ${sceneNum} Preview` : "Scene Preview",
         subtitle: scene?.location || undefined,
         shots: activeTabPreviewShots,
       });
@@ -437,9 +436,9 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
     }
   };
 
-  const openPreviewForScene = (sceneIdx: number, scene: Scene | null, sceneShots: Shot[]) => {
+  const openPreviewForScene = (sceneNum: number | null, scene: Scene | null, sceneShots: Shot[]) => {
     setPreviewConfig({
-      title: `Scene ${sceneIdx + 1} Preview`,
+      title: sceneNum !== null ? `Scene ${sceneNum} Preview` : "Scene Preview",
       subtitle: scene?.location || undefined,
       shots: sceneShots,
     });
@@ -604,11 +603,12 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
       }
     } else if (type === "narration") {
       try {
-        // Collect unique scene indices from selected shots
+        // Collect unique scene_id labels from selected shots (skip unassigned)
         const sceneIndices = Array.from(new Set(
           shots
             .filter(s => indicesToProcess.includes(s.index))
-            .map(s => s.scene_id || 0)
+            .map(s => s.scene_id)
+            .filter((v): v is number | string => v !== undefined && v !== null)
         ));
 
         await api.batchGenerateNarration(projectId, sceneIndices, {
@@ -1112,20 +1112,23 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
           >
             All Scenes
           </button>
-          {scenes.map((scene, idx) => (
-            <button
-              key={idx}
-              onClick={() => setActiveSceneTab((idx + 1).toString())}
-              className={cn(
-                "px-4 py-1.5 text-sm rounded-md transition-all font-medium border",
-                activeSceneTab === (idx + 1).toString()
-                  ? "bg-white dark:bg-muted shadow-sm text-primary border-border"
-                  : "text-muted-foreground hover:bg-muted/50 border-transparent"
-              )}
-            >
-              Scene {idx + 1}
-            </button>
-          ))}
+          {scenes.map((scene, idx) => {
+            const tabKey = String(scene.scene_id ?? `idx${idx}`);
+            return (
+              <button
+                key={tabKey}
+                onClick={() => setActiveSceneTab(tabKey)}
+                className={cn(
+                  "px-4 py-1.5 text-sm rounded-md transition-all font-medium border",
+                  activeSceneTab === tabKey
+                    ? "bg-white dark:bg-muted shadow-sm text-primary border-border"
+                    : "text-muted-foreground hover:bg-muted/50 border-transparent"
+                )}
+              >
+                Scene {idx + 1}
+              </button>
+            );
+          })}
           <button
             onClick={openPreviewForCurrentTab}
             disabled={activeTabVideoCount === 0}
@@ -1156,8 +1159,11 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
         <div className="space-y-8">
           {Object.entries(groupedShots).map(([sceneIdxStr, groupShots]) => {
             const isUnassigned = sceneIdxStr === "unassigned" || sceneIdxStr === "all" || sceneIdxStr === "null";
-            const sIdx = isUnassigned ? null : parseInt(sceneIdxStr);
-            const scene = sIdx !== null && scenes ? scenes[sIdx] : null;
+            const scene =
+              !isUnassigned && scenes
+                ? scenes.find((sc) => String(sc.scene_id) === sceneIdxStr) ?? null
+                : null;
+            const sceneNum = scene && scenes ? sceneDisplayNumber(scenes, scene.scene_id) : null;
 
             return (
               <div key={sceneIdxStr} className="space-y-4">
@@ -1184,7 +1190,7 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                           )}
                         </button>
                         <span className="bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 px-2.5 py-1 rounded text-xs font-bold uppercase tracking-wider whitespace-nowrap shrink-0">
-                          {sIdx !== null ? `Scene ${sIdx + 1}` : "Unmatched Shots"}
+                          {sceneNum !== null ? `Scene ${sceneNum}` : "Unmatched Shots"}
                         </span>
 
                         {scene && (
@@ -1192,16 +1198,16 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                             <h3 className="text-xl font-bold tracking-tight">
                               {scene.location}
                             </h3>
-                            {sIdx !== null && sceneProgress[sIdx] !== undefined && (
+                            {sceneNum !== null && sceneProgress[sceneIdxStr] !== undefined && (
                               <div className="flex items-center gap-2 mt-1">
                                 <div className="w-24 h-1 bg-pink-100 rounded-full overflow-hidden">
                                   <div
                                     className="h-full bg-pink-500 transition-all"
-                                    style={{ width: `${sceneProgress[sIdx]}%` }}
+                                    style={{ width: `${sceneProgress[sceneIdxStr]}%` }}
                                   />
                                 </div>
                                 <span className="text-[10px] text-pink-600 font-medium">
-                                  Narration: {Math.round(sceneProgress[sIdx])}%
+                                  Narration: {Math.round(sceneProgress[sceneIdxStr])}%
                                 </span>
                               </div>
                             )}
@@ -1218,12 +1224,12 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                                 size="sm"
                                 disabled={sceneVideoCount === 0}
                                 onClick={() =>
-                                  sIdx !== null && openPreviewForScene(sIdx, scene, groupShots)
+                                  scene !== null && openPreviewForScene(sceneNum, scene, groupShots)
                                 }
                                 className="h-8 gap-1.5 text-xs border-purple-500/30 text-purple-600 dark:text-purple-400 hover:bg-purple-500/10"
                                 title={
                                   sceneVideoCount > 0
-                                    ? `Preview ${sceneVideoCount} rendered video${sceneVideoCount === 1 ? "" : "s"} in Scene ${(sIdx ?? 0) + 1}`
+                                    ? `Preview ${sceneVideoCount} rendered video${sceneVideoCount === 1 ? "" : "s"} in Scene ${sceneNum ?? ""}`
                                     : "No rendered videos in this scene yet"
                                 }
                               >
@@ -1235,10 +1241,10 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => sIdx !== null && toggleSceneExpansion(sIdx)}
+                            onClick={() => scene !== null && toggleSceneExpansion(sceneIdxStr)}
                             className="h-8 gap-1.5 text-muted-foreground hover:text-primary"
                           >
-                            {sIdx !== null && expandedScenes[sIdx] ? (
+                            {scene !== null && expandedScenes[sceneIdxStr] ? (
                               <>
                                 <ChevronDown className="w-4 h-4" />
                                 <span className="text-xs">Less Detail</span>
@@ -1258,12 +1264,12 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                       <div className="space-y-3">
                         <p className={cn(
                           "text-sm text-muted-foreground italic leading-relaxed",
-                          !expandedScenes[sIdx || 0] && "line-clamp-1"
+                          !expandedScenes[sceneIdxStr] && "line-clamp-1"
                         )}>
                           {scene.action}
                         </p>
 
-                        {sIdx !== null && expandedScenes[sIdx] && (
+                        {scene !== null && expandedScenes[sceneIdxStr] && (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4 p-4 bg-muted/20 rounded-xl border border-border/50 animate-in fade-in slide-in-from-top-2 duration-300">
                             <div className="space-y-1">
                               <span className="text-[10px] font-bold uppercase text-muted-foreground tracking-widest flex items-center gap-1.5">
@@ -1553,7 +1559,7 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                         onValueChange={(val) =>
                           setNewShotData({
                             ...newShotData,
-                            scene_id: val === "null" ? null : parseInt(val),
+                            scene_id: val === "null" ? null : val,
                           })
                         }
                       >
@@ -1562,8 +1568,11 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="null">None (Unassigned)</SelectItem>
-                          {scenes.map((_, idx) => (
-                            <SelectItem key={idx} value={idx.toString()}>
+                          {scenes.map((scene, idx) => (
+                            <SelectItem
+                              key={String(scene.scene_id ?? `idx${idx}`)}
+                              value={String(scene.scene_id ?? `idx${idx}`)}
+                            >
                               Scene {idx + 1}
                             </SelectItem>
                           ))}
@@ -2110,6 +2119,8 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                         <SelectValue placeholder="Select Resolution" />
                       </SelectTrigger>
                       <SelectContent>
+                        <SelectItem value="120p">120p (Ultra Fast)</SelectItem>
+                        <SelectItem value="240p">240p (Very Fast)</SelectItem>
                         <SelectItem value="480p">480p (Fast)</SelectItem>
                         <SelectItem value="720p">720p (HD)</SelectItem>
                         <SelectItem value="1080p">1080p (Full HD)</SelectItem>
@@ -2406,15 +2417,18 @@ export function ShotGrid({ shots, projectId, scenes, characters, props: storyPro
                 </label>
                 <Select
                   value={targetMoveScene !== null ? targetMoveScene.toString() : "null"}
-                  onValueChange={(val) => setTargetMoveScene(val === "null" ? null : parseInt(val))}
+                  onValueChange={(val) => setTargetMoveScene(val === "null" ? null : val)}
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue placeholder="Select target scene" />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="null">None (Unassigned)</SelectItem>
-                    {scenes?.map((_, idx) => (
-                      <SelectItem key={idx} value={idx.toString()}>
+                    {scenes?.map((scene, idx) => (
+                      <SelectItem
+                        key={String(scene.scene_id ?? `idx${idx}`)}
+                        value={String(scene.scene_id ?? `idx${idx}`)}
+                      >
                         Scene {idx + 1}
                       </SelectItem>
                     ))}

@@ -144,16 +144,42 @@ class TestRender:
         )
         assert rendered == "young courier in dark high-contrast noir look"
 
+    def test_multiline_dropdown(self, templates_dir):
+        """A {Field:...} placeholder may span lines — options on their own
+        lines (even bare | separators) read better in the editor and must
+        parse like the single-line form."""
+        _write("character", "T", "{Style:\nGhibli:soft painted look\n|\nNoir:hard shadows|VHS\n}")
+        # Headless default = first option's value
+        rendered = st.render_sheet_template("character", "T", values={}, context={})
+        assert rendered == "soft painted look"
+        # An explicit value replaces the whole multi-line token
+        rendered = st.render_sheet_template(
+            "character", "T", values={"Style": "hard shadows"}, context={})
+        assert rendered == "hard shadows"
+
+    def test_multiline_plain_field(self, templates_dir):
+        """Even a plain {field} may wrap lines; values still fill it."""
+        _write("character", "T", "portrait of {\nname\n}")
+        rendered = st.render_sheet_template("character", "T", values={}, context={"name": "Rin"})
+        assert rendered == "portrait of Rin"
+
 
 class TestSharedStylesContract:
-    def test_styles_md_is_a_style_dropdown(self):
+    def test_styles_md_is_a_parseable_style_dropdown(self):
         """The committed Shared/Styles.md (migrated from styles.json) stays a
-        single {Style:...} dropdown with at least one non-empty option."""
+        single {Style:...} dropdown with at least one non-empty option. The
+        file is user-edited (the Assets page) and may pretty-print its options
+        across lines — parse via the real field regex instead of string
+        surgery, so a multi-line layout stays valid (regression: line breaks
+        used to break the dropdown entirely)."""
         path = os.path.join(st.TEMPLATES_DIR, st.TEMPLATE_KINDS["shared"], "Styles.md")
         if not os.path.isfile(path):
             pytest.skip("Shared/Styles.md not present")
         with open(path, encoding="utf-8") as f:
             content = f.read()
-        assert content.startswith("{Style:")
-        options = content.strip().strip("{}").split("Style:", 1)[1].split("|")
-        assert len([o for o in options if o.strip()]) >= 1
+        fields = st._FIELD_RE.findall(content)
+        style_fields = [b for b in fields if b.strip().startswith("Style:")]
+        assert len(style_fields) == 1, f"expected exactly one {{Style:...}} field, got {len(style_fields)}"
+        body = style_fields[0]
+        options = [o.strip() for o in body.split(":", 1)[1].split("|")]
+        assert len([o for o in options if o]) >= 1

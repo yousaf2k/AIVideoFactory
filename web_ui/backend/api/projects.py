@@ -20,6 +20,7 @@ class GenerateThumbnailRequest(BaseModel):
     image_workflow: Optional[str] = None
     seed: Optional[int] = None
     is_poster: bool = False
+    flow_model: Optional[str] = None
 
 from web_ui.backend.services.project_service import ProjectService
 
@@ -341,13 +342,14 @@ async def generate_thumbnail(project_id: str, request: GenerateThumbnailRequest)
         gen_service = get_generation_service()
         
         item_id = await gen_service.generate_thumbnail(
-            project_id, 
-            aspect_ratio=request.aspect_ratio, 
+            project_id,
+            aspect_ratio=request.aspect_ratio,
             force=request.force,
             image_mode=request.image_mode,
             image_workflow=request.image_workflow,
             seed=request.seed,
-            is_poster=request.is_poster
+            is_poster=request.is_poster,
+            flow_model=request.flow_model
         )
         
         return {"status": "success", "item_id": item_id}

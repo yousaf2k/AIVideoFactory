@@ -1,4 +1,4 @@
-Create a highly detailed, professional Object Reference Sheet of {description}.
+{@Shared\Styles} Create a highly detailed, professional Object Reference Sheet of {description}.
 
 Display the object from multiple consistent viewpoints, arranged neatly on a clean, neutral gray background.
 

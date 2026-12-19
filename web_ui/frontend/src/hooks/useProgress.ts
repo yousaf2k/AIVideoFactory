@@ -18,7 +18,7 @@ export const useProgress = (
 ) => {
     // We now map progress by stable UUID strings rather than index integers, to survive insertion/deletion reindexes
     const [shotProgress, setShotProgress] = useState<Record<string, number>>({});
-    const [sceneProgress, setSceneProgress] = useState<Record<number, number>>({});
+    const [sceneProgress, setSceneProgress] = useState<Record<string, number>>({});
     // True while a story generation is running (e.g. started via the AI Agent)
     const [storyGenerating, setStoryGenerating] = useState(false);
 
