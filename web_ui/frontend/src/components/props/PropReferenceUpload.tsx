@@ -185,6 +185,7 @@ export default function PropReferenceUpload({
         image_mode: options.mode,
         image_workflow: options.workflow,
         seed: options.seed ? Number(options.seed) : undefined,
+        flow_model: options.mode === "flow" ? options.flow_model : undefined,
         gemini_mode: options.gemini_mode,
         gemini_model: options.gemini_model,
         gemini_thinking: options.gemini_thinking,

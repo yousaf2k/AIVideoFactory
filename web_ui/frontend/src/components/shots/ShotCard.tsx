@@ -56,6 +56,7 @@ import { useDirectors, useConfig } from "@/hooks/useDirectors";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { cn, getMediaUrl, projectMediaRef } from "@/lib/utils";
+import { sceneDisplayNumber } from "@/lib/sceneIds";
 import { useShotReferences } from "@/hooks/useAssets";
 import { Button } from "@/components/ui/button";
 import ShotReferencesDialog from "@/components/assets/ShotReferencesDialog";
@@ -223,9 +224,9 @@ export function ShotCard({
   // Variant sheets per character: alternate looks that replace the base sheet
   // on the scenes they cover (mirrors sync_shot_video_refs' routing)
   const charVariantToRefs = useMemo(() => {
-    const map = new Map<string, Array<{ variantName: string; scenes: number[]; ref: string }>>();
+    const map = new Map<string, Array<{ variantName: string; scenes: (number | string)[]; ref: string }>>();
     (characters || []).forEach((c) => {
-      const entries: Array<{ variantName: string; scenes: number[]; ref: string }> = [];
+      const entries: Array<{ variantName: string; scenes: (number | string)[]; ref: string }> = [];
       (c.variants || []).forEach((v) => {
         if (v.name && v.reference_image_path) {
           entries.push({ variantName: v.name, scenes: v.scenes || [], ref: v.reference_image_path });
@@ -293,7 +294,10 @@ export function ShotCard({
     });
     (scenes || []).forEach((s, i) => {
       const ref = projectMediaRef(projectId, s.background_image_path);
-      if (ref) map.set(ref, { label: `Scene ${(s.scene_id ?? i) + 1} background${s.location ? ` — ${s.location.slice(0, 40)}` : ""}`, kind: "background" });
+      if (ref) {
+        const num = sceneDisplayNumber(scenes, s.scene_id) ?? i + 1;
+        map.set(ref, { label: `Scene ${num} background${s.location ? ` — ${s.location.slice(0, 40)}` : ""}`, kind: "background" });
+      }
     });
     return map;
   }, [characters, storyProps, scenes, projectId]);
@@ -836,15 +840,18 @@ export function ShotCard({
               <label className="text-xs text-muted-foreground">Scene</label>
               <Select
                 value={(editedShot.scene_id !== undefined && editedShot.scene_id !== null) ? editedShot.scene_id.toString() : "null"}
-                onValueChange={(val) => setEditedShot({ ...editedShot, scene_id: val === "null" ? null : parseInt(val) })}
+                onValueChange={(val) => setEditedShot({ ...editedShot, scene_id: val === "null" ? null : val })}
               >
                 <SelectTrigger className="mt-1">
                   <SelectValue placeholder="Select Scene" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="null">None (Unassigned)</SelectItem>
-                  {scenes.map((_, idx) => (
-                    <SelectItem key={idx} value={idx.toString()}>
+                  {scenes.map((scene, idx) => (
+                    <SelectItem
+                      key={String(scene.scene_id ?? `idx${idx}`)}
+                      value={String(scene.scene_id ?? `idx${idx}`)}
+                    >
                       Scene {idx + 1}
                     </SelectItem>
                   ))}

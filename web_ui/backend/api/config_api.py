@@ -253,6 +253,13 @@ class UpdateWorkflowRequest(BaseModel):
     content: str
 
 
+class WorkflowStepsRequest(BaseModel):
+    """Save (or, with null steps, clear) a workflow's per-workflow Steps override"""
+    category: str = Field(..., description="Workflow registry category: video, image, music, soundfx, or tts")
+    workflow: str = Field(..., description="Workflow key from the registry (e.g. wan22_workflow)")
+    steps: Optional[int] = Field(default=None, ge=1, le=200, description="Steps value; null resets to the workflow default")
+
+
 @router.get("/styles")
 async def get_styles():
     """Named generation styles (styles.json) for the UI dropdowns. The file is
@@ -748,13 +755,90 @@ async def create_director(request: CreateDirectorRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# Workflow registries that carry steps targets for the per-workflow Steps override
+_WORKFLOW_STEPS_REGISTRIES: Dict[str, str] = {
+    "video": "VIDEO_WORKFLOWS",
+    "image": "IMAGE_WORKFLOWS",
+    "music": "MUSIC_WORKFLOWS",
+    "soundfx": "SOUNDFX_WORKFLOWS",
+    "tts": "TTS_WORKFLOWS",
+}
+
+
+def _workflow_registry(category: str) -> Dict[str, Any]:
+    """Resolve a steps-capable workflow registry by category name."""
+    import config
+    attr = _WORKFLOW_STEPS_REGISTRIES.get(category)
+    if not attr:
+        return {}
+    return getattr(config, attr, {}) or {}
+
+
+def _workflow_steps_entry(category: str, workflow_key: str) -> Optional[Dict[str, Any]]:
+    """{"default": int, "saved": int|null} for one workflow, or None when the
+    workflow exposes no steps nodes (UI-format conversions drop widget values)."""
+    registry = _workflow_registry(category)
+    workflow_config = registry.get(workflow_key) or {}
+    if not workflow_config.get("steps_targets"):
+        return None
+    from core.workflow_steps import get_saved_steps
+    return {
+        "default": int(workflow_config["steps_default"]),
+        "saved": get_saved_steps(category, workflow_key),
+    }
+
+
+@router.get("/workflow-steps")
+async def get_workflow_steps():
+    """Per-workflow Steps defaults and saved overrides for every category."""
+    try:
+        result = {}
+        for category in _WORKFLOW_STEPS_REGISTRIES:
+            entries = {}
+            for workflow_key in sorted(_workflow_registry(category).keys()):
+                entry = _workflow_steps_entry(category, workflow_key)
+                if entry is not None:
+                    entries[workflow_key] = entry
+            if entries:
+                result[category] = entries
+        return result
+    except Exception as e:
+        logger.error(f"Error reading workflow steps: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/workflow-steps")
+async def update_workflow_steps(request: WorkflowStepsRequest):
+    """Save or clear one workflow's Steps override (null = reset to default)."""
+    try:
+        if request.category not in _WORKFLOW_STEPS_REGISTRIES:
+            raise HTTPException(status_code=400, detail=f"Unknown workflow category '{request.category}'")
+        registry = _workflow_registry(request.category)
+        if request.workflow not in registry:
+            raise HTTPException(status_code=404, detail=f"Unknown workflow '{request.workflow}' in {request.category}")
+        if not (registry.get(request.workflow) or {}).get("steps_targets"):
+            raise HTTPException(status_code=404, detail=f"Workflow '{request.workflow}' has no steps node")
+        from core.workflow_steps import set_saved_steps
+        saved = set_saved_steps(request.category, request.workflow, request.steps)
+        entry = _workflow_steps_entry(request.category, request.workflow)
+        if entry is not None:
+            entry["saved"] = saved
+        return {"status": "success", "category": request.category,
+                "workflow": request.workflow, "steps": entry}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error saving workflow steps: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/workflows")
 async def get_workflows():
     """Get list of available workflows by category"""
     try:
         loader = get_workflow_loader()
         all_workflows = loader.get_all_workflows()
-        
+
         # Group by category
         workflows_by_category = {}
         for workflow in all_workflows:
@@ -762,7 +846,7 @@ async def get_workflows():
             if category not in workflows_by_category:
                 workflows_by_category[category] = []
             workflows_by_category[category].append(workflow)
-            
+
         return workflows_by_category
     except Exception as e:
         logger.error(f"Error listing workflows: {e}")

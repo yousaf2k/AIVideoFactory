@@ -24,6 +24,9 @@ input/
 # ComfyUI server pool (machine-specific; the default server stays in .env)
 comfyui_servers.json
 
+# Per-workflow Steps overrides (machine-specific; workflow JSONs stay pristine)
+workflow_steps.json
+
 # Test artifacts
 .pytest_cache/
 tests/__pycache__/
@@ -48,6 +51,8 @@ startup_debug.txt
 .secrets_master_key
 
 tmp/
+# Local diagnostics scratch (probe scripts, extracted frames)
+tmp_diag/
 # TypeScript incremental build cache
 web_ui/frontend/tsconfig.tsbuildinfo
 

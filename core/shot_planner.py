@@ -6,6 +6,7 @@ from core.director_loader import load_director_prompt
 from core.logger_config import setup_director_logger
 from core.log_decorators import log_director_call
 from core.character_matching import canonicalize_scene_cast, resolve_character_name
+from core.scene_ids import next_scene_id
 from core.dialogue import (SPEECH_FIT_SHARE, character_voice, format_dialogue,
                            scene_dialogue, shot_dialogue, speaking_seconds,
                            unplaced_dialogue)
@@ -164,8 +165,9 @@ def extract_scene_durations(scenes):
 
     Supports both scene_length and scene_duration spellings; scenes without a
     positive duration are skipped (the planner leaves their shot count free).
-    Uses each scene's explicit scene_id when present so single-scene or subset
-    planning keeps its real scene index.
+    Uses each scene's stored scene_id label ('1', '2', ... for new projects)
+    so single-scene or subset planning keeps its real scene identity; scenes
+    missing a label get one filled in without renumbering the rest.
     """
     budgets = []
     for i, scene in enumerate(scenes):
@@ -178,7 +180,11 @@ def extract_scene_durations(scenes):
             scene_len = 0
         if scene_len > 0:
             sid = scene.get("scene_id")
-            budgets.append((i if sid is None else sid, scene_len))
+            if sid is None:
+                # Label only: fill it so every budget carries a stable id
+                sid = next_scene_id(scenes)
+                scene["scene_id"] = sid
+            budgets.append((sid, scene_len))
     return budgets
 
 
@@ -1171,7 +1177,7 @@ def repair_batch_scene_ids(shots, scenes_batch, batch_num=1, total_batches=1):
     if len(scene_ids) == 1:
         expected = scene_ids[0]
         for pos, shot in enumerate(shots):
-            if not isinstance(shot, dict) or shot.get('scene_id') == expected:
+            if not isinstance(shot, dict) or str(shot.get('scene_id')) == str(expected):
                 continue
             logger.warning(
                 f"Batch {batch_num}/{total_batches}: shot {shot.get('index', pos + 1)} had scene_id "
@@ -1181,9 +1187,11 @@ def repair_batch_scene_ids(shots, scenes_batch, batch_num=1, total_batches=1):
         return shots
 
     valid_ids = list(dict.fromkeys(scene_ids))
+    valid_set = {str(sid) for sid in valid_ids}
+    str_to_id = {str(sid): sid for sid in valid_ids}
     invalid_shots = [
         shot for shot in shots
-        if isinstance(shot, dict) and shot.get('scene_id') not in valid_ids
+        if isinstance(shot, dict) and str(shot.get('scene_id')) not in valid_set
     ]
     if not invalid_shots:
         return shots
@@ -1192,14 +1200,14 @@ def repair_batch_scene_ids(shots, scenes_batch, batch_num=1, total_batches=1):
         f"Batch {batch_num}/{total_batches}: {len(invalid_shots)} shots had scene_id outside this "
         f"batch's scenes {valid_ids}; reassigning to the scenes with the fewest shots"
     )
-    counts = {sid: 0 for sid in valid_ids}
+    counts = {str(sid): 0 for sid in valid_ids}
     for shot in shots:
-        if isinstance(shot, dict) and shot.get('scene_id') in counts:
-            counts[shot['scene_id']] += 1
+        if isinstance(shot, dict) and str(shot.get('scene_id')) in counts:
+            counts[str(shot['scene_id'])] += 1
     for shot in invalid_shots:
-        target = min(valid_ids, key=lambda sid: (counts[sid], valid_ids.index(sid)))
-        shot['scene_id'] = target
-        counts[target] += 1
+        target_str = min(counts, key=lambda key: (counts[key], valid_ids.index(str_to_id[key])))
+        shot['scene_id'] = str_to_id[target_str]
+        counts[target_str] += 1
 
     return shots
 
@@ -1528,8 +1536,8 @@ def plan_shots(scene_graph, max_shots=None, shots_director="default", shots_per_
     else:
         all_scenes = parsed_graph
 
-    # Resolve target subset before normalizing scene_ids so legacy stories
-    # with non-0-based scene_ids still match by their stored id
+    # Resolve target subset before filling missing scene_ids so subset
+    # planning matches by the story's stored labels
     if target_scene_ids is not None:
         wanted = {str(sid) for sid in target_scene_ids}
         target_indices = [
@@ -1541,10 +1549,12 @@ def plan_shots(scene_graph, max_shots=None, shots_director="default", shots_per_
     else:
         target_indices = None
 
-    # Inject 0-based index into each scene so LLM knows which index to return
+    # Ensure every scene carries its scene_id label without renumbering the
+    # stored ones — new projects use '1', '2', ...; legacy projects keep
+    # their saved numbers. Batches and the LLM echo the label as-is.
     for i, scene in enumerate(all_scenes):
-        if isinstance(scene, dict):
-            scene['scene_id'] = i
+        if isinstance(scene, dict) and scene.get('scene_id') is None:
+            scene['scene_id'] = next_scene_id(all_scenes)
 
     # Scene cast strings carry short names ("Chi She") while the story cast
     # uses display names ("Chi She (Red Snake)") — canonicalize all scenes to

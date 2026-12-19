@@ -6,6 +6,8 @@ from typing import Optional, List, Dict
 from pydantic import BaseModel, Field
 from datetime import datetime
 
+from web_ui.backend.models.scene_id import scene_id_validator
+
 
 class GenerationType(str, Enum):
     """Type of generation task"""
@@ -41,7 +43,7 @@ class QueueItem(BaseModel):
     item_id: str = Field(..., description="Unique identifier for this queue item")
     project_id: str = Field(..., description="Project identifier")
     shot_index: Optional[int] = Field(None, description="Shot index (1-based)")
-    scene_id: Optional[int] = Field(None, description="Scene ID for narrations/backgrounds")
+    scene_id: Optional[str] = Field(None, description="scene_id label from story.json (text) for narrations/backgrounds")
     character_index: Optional[int] = Field(None, description="Character index for character generations (0-based)")
     generation_type: GenerationType = Field(..., description="Type of generation")
     status: QueueItemStatus = Field(default=QueueItemStatus.QUEUED, description="Current status")
@@ -71,6 +73,9 @@ class QueueItem(BaseModel):
     generate_soundfx: bool = Field(default=False, description="Auto-generate sound FX after video generation")
     no_music: bool = Field(default=False, description="Strip the non_diegetic_music section from the H3 video prompt")
     draft_low_res_video: bool = Field(default=False, description="Generate video at half resolution (divisible by 16)")
+
+    # scene_id arrives as a number from legacy callers — coerce to text
+    _coerce_scene = scene_id_validator('scene_id')
     aspect_ratio: Optional[str] = Field(None, description="Aspect ratio for thumbnails/standard shots")
     resolution: Optional[str] = Field(None, description="Resolution string ('480p', '720p', etc.)")
     gemini_mode: Optional[str] = Field(None, description="Gemini model mode (Fast/Thinking/Pro)")

@@ -258,7 +258,7 @@ Node IDs are **auto-detected** per workflow — there are no node-ID settings to
 maintain in `config.py`. Detection uses title tags first, then class-type
 heuristics:
 
-- Video: `[prompt]`, `[image_in]`, `[video_out]`, `[seed]`, `[ref_N]` (r2v reference slots; FLFI2V uses `[image_in_first]` / `[image_in_last]`)
+- Video: `[prompt]`, `[image_in]`, `[video_out]`, `[seed]`, `[steps]`, `[ref_N]` (r2v reference slots; FLFI2V uses `[image_in_first]` / `[image_in_last]`)
 - Images: `[positive]`, `[negative]`, `[ksampler]`, `[vae]`, `[save]`; IPAdapter flows use `[reference]` / `[ipadapter]`
 - Sound FX / Music / Voice: `[seed]` on the sampler/generate node (also found
   by heuristics — any node with a `seed` / `noise_seed` input)
@@ -269,6 +269,24 @@ generation for a shot/scene rolls a random seed and stores it
 `narration_seed` / `music_seed` on the scene); regenerations reuse it so
 outputs are reproducible. Generation dialogs expose a ± stepper and dice
 re-roll; an explicit seed there always wins.
+
+**Steps**: every ComfyUI generation also honours a per-workflow Steps
+override. The generation dialogs show a Steps field next to the workflow
+picker (when the workflow exposes an overridable steps node), pre-filled with
+the value baked into the workflow JSON. Editing it saves the value per
+workflow to `workflow_steps.json` (next to `.env`, machine-specific — the
+workflow file itself is never modified); picking that workflow again loads
+the saved value, and the small reset button restores the workflow's baked-in
+value. Steps detection: a `[steps]` title tag wins; otherwise every
+`KSampler` / `KSamplerAdvanced` / `BasicScheduler`-class node with a `steps`
+input is a target — literal values are written in place (a two-stage Wan 2.2
+graph has its `start_at_step`/`end_at_step` split rescaled proportionally),
+and linked inputs are traced to the primitive feeding them (through switches,
+following whichever branch the workflow's baked-in control value selects —
+e.g. MiniMax H3's lightning-LoRA steps switch, so a lightning `_4s` file
+defaults to 4 and a non-lightning one to 20). UI-format workflow files (saved
+from the ComfyUI editor without exporting the API JSON) carry no widget
+literals, so they expose no overridable steps.
 
 To add a workflow: save it (API format preferred) into `workflow/video/` or
 `workflow/image/`, tag its nodes, restart the web UI, and pick it in the

@@ -89,7 +89,8 @@ def calculate_video_dimensions(aspect_ratio="16:9", resolution="1280", draft_low
     Args:
         aspect_ratio: String like "16:9", "9:16", "1:1", "4:3", "3:4"
         resolution: String like "512", "720", "1024", "1080", "1280", "2048"
-                   (width for landscape, height for portrait)
+                   (width for landscape, height for portrait), or p-labels
+                   "120p", "240p", "480p", "720p", "1080p"
         draft_low_res_video: Generate at half resolution rounded up to multiple of 16
 
     Returns:
@@ -101,7 +102,11 @@ def calculate_video_dimensions(aspect_ratio="16:9", resolution="1280", draft_low
     # Handle resolution labels
     if isinstance(resolution, str):
         low_res = resolution.lower()
-        if low_res == "480p":
+        if low_res == "120p":
+            res = 216
+        elif low_res == "240p":
+            res = 432
+        elif low_res == "480p":
             res = 854
         elif low_res == "720p":
             res = 1280
@@ -159,7 +164,8 @@ def calculate_minimax_h3_dimensions(aspect_ratio="16:9", resolution="1280",
 
     Args:
         aspect_ratio: String like "16:9", "9:16", "1:1", "4:3", "3:4"
-        resolution: String like "512", "720", "1024", "1080", "1280", "2048"
+        resolution: String like "512", "720", "1024", "1080", "1280", "2048",
+                   or p-labels "120p"/"240p"/"480p"/"720p"/"1080p"
         draft_low_res_video: Generate at half resolution rounded up to multiple of 32
 
     Returns:

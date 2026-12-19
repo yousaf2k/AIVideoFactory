@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { loadGenPref, saveGenPref } from "@/lib/generationPrefs";
+import {
+  TEMPLATE_FIELD_RE,
+  fieldKeyRe,
+  normalizeFieldBody,
+} from "@/lib/templateFields";
 import { X, RotateCw } from "lucide-react";
 import {
   Select,
@@ -12,6 +17,8 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { SeedInput } from "@/components/ui/seed-input";
+import { StepsInput } from "@/components/ui/steps-input";
+import { useStepsField, useWorkflowSteps } from "@/hooks/useWorkflowSteps";
 import { useConfig } from "@/hooks/useDirectors";
 import { api } from "@/services/api";
 import {
@@ -119,10 +126,36 @@ export function GenerationDialog({
   // replaces the old Reference Style picker. Selected by name; its {fields}
   // render as inputs and the server renders the final prompt.
   const templateKey = sheetTemplateKind ? `sheet_template_${sheetTemplateKind}_${projectId}` : "";
+  // Per-template field values (dropdown picks etc.) are remembered too, so
+  // reopening the dialog keeps the user's last settings. Keyed by template
+  // name — switching templates restores whichever one was used last.
+  const templateValuesKey = sheetTemplateKind
+    ? `sheet_template_values_${sheetTemplateKind}_${projectId}`
+    : "";
   const showTemplates = isOpen && type === "image" && !!sheetTemplateKind;
   const [templateName, setTemplateName] = useState("none");
   const [templateContent, setTemplateContent] = useState("");
   const [templateValues, setTemplateValues] = useState<Record<string, string>>({});
+
+  const loadSavedTemplateValues = (): Record<string, Record<string, string>> => {
+    try {
+      const raw = localStorage.getItem(templateValuesKey);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {}; // persistence is best-effort
+    }
+  };
+
+  const saveTemplateValues = (name: string, values: Record<string, string>) => {
+    if (name === "none") return;
+    try {
+      const all = loadSavedTemplateValues();
+      all[name] = values;
+      localStorage.setItem(templateValuesKey, JSON.stringify(all));
+    } catch {
+      // persistence is best-effort
+    }
+  };
   const { data: templateOptions = [] } = useQuery({
     queryKey: ["sheet-templates", sheetTemplateKind],
     queryFn: () => api.getSheetTemplates(sheetTemplateKind!).catch(() => []),
@@ -139,27 +172,60 @@ export function GenerationDialog({
     // Pre-fill fields from the sheet's context ({name}, {description}, ...);
     // dropdown fields default to their FIRST option's value (what the closed
     // dropdown displays) so the default is what actually gets submitted.
+    // The user's last-picked value for this template then wins — dropdown
+    // picks only survive if the option still exists in the template.
     const defaults: Record<string, string> = {};
-    for (const [, body] of templateData?.content?.matchAll(/\{([^{}\n]+?)\}/g) || []) {
+    const dropdownOptions: Record<string, string[]> = {};
+    for (const [, rawBody] of templateData?.content?.matchAll(TEMPLATE_FIELD_RE) || []) {
+      const body = normalizeFieldBody(rawBody);
       const c0 = body.indexOf(":");
       const key = (c0 === -1 ? body : body.slice(0, c0)).trim();
       if (key in defaults) continue;
       let value = templateContext?.[key] || "";
       if (c0 !== -1) {
-        const first = body.slice(c0 + 1).split("|")[0].trim();
-        const cc = first.indexOf(":");
-        value = cc === -1 ? first : first.slice(cc + 1).trim();
+        const optionValues: string[] = [];
+        let first = "";
+        for (const opt of body.slice(c0 + 1).split("|")) {
+          const o = opt.trim();
+          if (!o) continue;
+          const cc = o.indexOf(":");
+          const v = cc === -1 ? o : o.slice(cc + 1).trim();
+          if (!first) first = v;
+          optionValues.push(v);
+        }
+        value = first;
+        dropdownOptions[key] = optionValues;
       }
       defaults[key] = value;
+    }
+    const saved = loadSavedTemplateValues()[templateName];
+    if (saved) {
+      for (const [key, val] of Object.entries(saved)) {
+        if (!(key in defaults)) continue; // field no longer in the template
+        if (templateContext && key in templateContext) continue; // follows the sheet, not the user
+        if (dropdownOptions[key] && val !== "" && !dropdownOptions[key].includes(val)) continue; // option removed
+        defaults[key] = val;
+      }
     }
     setTemplateValues(defaults);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [templateData?.content]);
 
+  // Update one template field value and remember it for the current template,
+  // so the pick survives closing and reopening the dialog.
+  const updateTemplateValue = (key: string, value: string) => {
+    const next = { ...templateValues, [key]: value };
+    setTemplateValues(next);
+    saveTemplateValues(templateName, next);
+  };
+
   const templateFieldList = useMemo(() => {
     const seen = new Set<string>();
     const fields: Array<{ key: string; options?: Array<{ value: string; label: string }> }> = [];
-    for (const [, body] of templateContent.matchAll(/\{([^{}\n]+?)\}/g)) {
+    for (const [, rawBody] of templateContent.matchAll(TEMPLATE_FIELD_RE)) {
+      // Whitespace inside a token is formatting — folded away so multi-line
+      // tokens parse like the single-line form.
+      const body = normalizeFieldBody(rawBody);
       // Split the field name from its options at the FIRST colon only —
       // option values may themselves contain colons.
       const c0 = body.indexOf(":");
@@ -188,12 +254,15 @@ export function GenerationDialog({
 
   // The template with every placeholder filled — the prompt that will be
   // generated as-is (used to pre-fill the optional prompt override box).
+  // fieldKeyRe replaces the whole token (dropdown options included) and
+  // tolerates the template's own whitespace, so multi-line tokens fill
+  // like the single-line form.
   const renderedTemplate = useMemo(() => {
     if (templateName === "none" || !templateContent) return "";
     let out = templateContent;
     for (const { key, options } of templateFieldList) {
       const value = templateValues[key] || options?.[0]?.value || "";
-      out = out.split(`{${key}}`).join(value);
+      out = out.replace(fieldKeyRe(key), () => value);
     }
     return out;
   }, [templateName, templateContent, templateFieldList, templateValues]);
@@ -221,6 +290,12 @@ export function GenerationDialog({
 
   // Sticky generation seed (video/soundfx/music; image uses imgOpts.seed)
   const [seed, setSeed] = useState<number | "">("");
+
+  // Per-workflow Steps overrides (saved server-side in workflow_steps.json)
+  const { data: stepsMap } = useWorkflowSteps();
+  const videoSteps = useStepsField(stepsMap, "video", globalConfig);
+  const musicSteps = useStepsField(stepsMap, "music", globalConfig);
+  const soundfxSteps = useStepsField(stepsMap, "soundfx", globalConfig);
 
   const [promptOverride, setPromptOverride] = useState(defaultPromptOverride);
   const [soundfxPrompt, setSoundfxPrompt] = useState(defaultSoundFXPrompt);
@@ -346,9 +421,23 @@ export function GenerationDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, type, projectId, globalConfig, defaultSeed]);
 
+  // Steps fields follow the selected workflow (and refresh once the steps map loads)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (type === "video") {
+      videoSteps.sync(mode === "comfyui" ? workflow : null);
+      soundfxSteps.sync(soundfxWorkflow);
+    } else if (type === "music") {
+      musicSteps.sync(musicMode === "comfyui" ? musicWorkflow : null);
+    } else if (type === "soundfx") {
+      soundfxSteps.sync(soundfxWorkflow);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, type, mode, workflow, musicMode, musicWorkflow, soundfxWorkflow, stepsMap, videoSteps.sync, musicSteps.sync, soundfxSteps.sync]);
+
   if (!isOpen) return null;
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     // Image options come from the shared ImageGenerationOptions state; video
     // keeps its own mode/workflow/Gemini picker state below.
     const imageReq = type === "image" ? imageOptionsToRequest(imgOpts.value) : null;
@@ -382,6 +471,9 @@ export function GenerationDialog({
         : type === "music"
           ? (musicMode === "comfyui" && seed !== "" ? seed : undefined)
           : (seed !== "" ? seed : undefined); // soundfx is always comfyui
+
+    // Persist pending Steps edits before the backend picks the workflow up
+    await Promise.all([videoSteps.flush(), musicSteps.flush(), soundfxSteps.flush(), imgOpts.steps.flush()]);
 
     onSubmit({
       force,
@@ -450,6 +542,7 @@ export function GenerationDialog({
                 onSelectGeminiModel={imgOpts.selectGeminiModel}
                 onSelectGeminiThinking={imgOpts.selectGeminiThinking}
                 onSelectFlowModel={imgOpts.selectFlowModel}
+                steps={imgOpts.steps}
               />
 
               {extraImageContent}
@@ -492,7 +585,7 @@ export function GenerationDialog({
                           {options ? (
                             <Select
                               value={templateValues[key] || "__none__"}
-                              onValueChange={(val) => setTemplateValues((prev) => ({ ...prev, [key]: val === "__none__" ? "" : val }))}
+                              onValueChange={(val) => updateTemplateValue(key, val === "__none__" ? "" : val)}
                             >
                               <SelectTrigger className="w-full h-7 text-xs">
                                 <SelectValue />
@@ -510,7 +603,7 @@ export function GenerationDialog({
                             <input
                               className="w-full h-7 text-xs px-2 border border-border rounded-md bg-transparent"
                               value={templateValues[key] || templateContext?.[key] || ""}
-                              onChange={(e) => setTemplateValues((prev) => ({ ...prev, [key]: e.target.value }))}
+                              onChange={(e) => updateTemplateValue(key, e.target.value)}
                             />
                           )}
                         </div>
@@ -521,8 +614,8 @@ export function GenerationDialog({
                     <details className="text-[10px] text-muted-foreground">
                       <summary className="cursor-pointer">Rendered prompt preview</summary>
                       <p className="mt-1 whitespace-pre-wrap border border-border rounded-md p-2 max-h-32 overflow-y-auto">
-                        {templateContent.replace(/\{([^{}\n]+?)\}/g, (_, body) => {
-                          const key = body.split(":")[0].trim();
+                        {templateContent.replace(TEMPLATE_FIELD_RE, (_, rawBody) => {
+                          const key = normalizeFieldBody(rawBody).split(":")[0].trim();
                           return templateValues[key] || templateContext?.[key] || `{${key}}`;
                         })}
                       </p>
@@ -712,6 +805,16 @@ export function GenerationDialog({
                 </div>
               )}
 
+              {mode === "comfyui" && videoSteps.hasSteps && (
+                <StepsInput
+                  label="Video Steps"
+                  value={videoSteps.value}
+                  onChange={videoSteps.setSteps}
+                  defaultValue={videoSteps.defaultSteps}
+                  hint="Saved for this workflow; the arrow button restores the workflow default."
+                />
+              )}
+
               {mode === "comfyui" && (
                 <SeedInput
                   label="Video Seed"
@@ -804,6 +907,19 @@ export function GenerationDialog({
                     </div>
                   )}
                   
+                  {soundfxSteps.hasSteps && (
+                    <div className="mb-2">
+                      <StepsInput
+                        label="Sound FX Steps"
+                        value={soundfxSteps.value}
+                        onChange={soundfxSteps.setSteps}
+                        defaultValue={soundfxSteps.defaultSteps}
+                        className="text-[10px]"
+                        hint="Saved for this workflow; the arrow button restores the workflow default."
+                      />
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-[10px] font-medium text-muted-foreground mb-1 uppercase tracking-wider">
                       Sound FX Prompt
@@ -837,6 +953,8 @@ export function GenerationDialog({
                     <SelectValue placeholder="Select Resolution" />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="120p">120p (Ultra Fast)</SelectItem>
+                    <SelectItem value="240p">240p (Very Fast)</SelectItem>
                     <SelectItem value="480p">480p (Fast)</SelectItem>
                     <SelectItem value="720p">720p (HD)</SelectItem>
                     <SelectItem value="1080p">1080p (Full HD)</SelectItem>
@@ -936,6 +1054,18 @@ export function GenerationDialog({
                     </Select>
                   </div>
 
+                  {musicSteps.hasSteps && (
+                    <div className="mt-3">
+                      <StepsInput
+                        label="Music Steps"
+                        value={musicSteps.value}
+                        onChange={musicSteps.setSteps}
+                        defaultValue={musicSteps.defaultSteps}
+                        hint="Saved for this workflow; the arrow button restores the workflow default."
+                      />
+                    </div>
+                  )}
+
                   <div className="mt-3">
                     <SeedInput
                       label="Music Seed"
@@ -992,6 +1122,18 @@ export function GenerationDialog({
                   )}
                 </SelectContent>
               </Select>
+
+              {soundfxSteps.hasSteps && (
+                <div className="mt-3">
+                  <StepsInput
+                    label="Sound FX Steps"
+                    value={soundfxSteps.value}
+                    onChange={soundfxSteps.setSteps}
+                    defaultValue={soundfxSteps.defaultSteps}
+                    hint="Saved for this workflow; the arrow button restores the workflow default."
+                  />
+                </div>
+              )}
 
               <div className="mt-3">
                 <SeedInput

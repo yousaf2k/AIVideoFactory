@@ -174,6 +174,10 @@ async def run_asset_video(
         reference_images=reference_paths or None,
     )
 
+    # Per-workflow saved Steps override (workflow_steps.json)
+    from core.workflow_steps import apply_saved_steps
+    apply_saved_steps(wf, workflow_config, 'video', wf_name)
+
     result = submit(wf)
     prompt_id = result.get("prompt_id")
     if not prompt_id:

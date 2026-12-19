@@ -968,8 +968,9 @@ def test_cancelling_scene_narration_stops_its_running_tts_prompt(service, queue_
     cancel_prompt = MagicMock()
     monkeypatch.setattr(cc, "cancel_prompt", cancel_prompt)
     server = _add()
-    service._scene_comfyui_prompts[("proj", 3)] = (server.id, "p31")
-    service.active_scenes = {"proj": 3}
+    # production keys the prompt map by str(scene_id) (text label)
+    service._scene_comfyui_prompts[("proj", "3")] = (server.id, "p31")
+    service.active_scenes = {"proj": "3"}
 
     service.cancel_scene_narration("proj", 3)
 

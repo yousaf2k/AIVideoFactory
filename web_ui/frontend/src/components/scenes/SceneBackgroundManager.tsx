@@ -101,6 +101,7 @@ export default function SceneBackgroundManager({
         seed: config.seed === "" ? undefined : config.seed,
         workflow: config.workflow === "default" ? undefined : config.workflow,
         image_model: config.mode,
+        flow_model: config.mode === "flow" ? config.flow_model : undefined,
         template: config.template,
         template_values: config.templateValues,
       };

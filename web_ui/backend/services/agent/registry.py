@@ -346,8 +346,8 @@ def tool_get_story(args: dict) -> Any:
 
 @tool(
     "update_story", "story",
-    "Replace the full story JSON (must contain a 'scenes' array). Scene ids are re-pinned "
-    "to array positions automatically.",
+    "Replace the full story JSON (must contain a 'scenes' array). Missing or duplicate "
+    "scene ids are filled in automatically; existing unique ids are preserved unchanged.",
     _obj({"project_id": _s(), "story": {"type": "object", "description": "Full story object"}},
          ["project_id", "story"]),
 )
@@ -445,12 +445,13 @@ _SCENE_FIELDS = ("scene_name", "location", "characters", "action", "emotion",
 
 @tool(
     "update_scene", "scenes",
-    "Edit one scene of the story by its 0-based scene_id: location, characters, action, "
-    "emotion, narration_text, scene_duration, etc. `dialogue` is the list of lines spoken on "
-    "screen ([{speaker, line, delivery}] in playing order) - replan the scene's shots after "
+    "Edit one scene of the story by its scene_id label (the scene's scene_id value in "
+    "story.json, e.g. '1'): location, characters, action, emotion, narration_text, "
+    "scene_duration, etc. `dialogue` is the list of lines spoken on screen "
+    "([{speaker, line, delivery}] in playing order) - replan the scene's shots after "
     "editing it so every line is placed into a shot.",
     _obj({
-        "project_id": _s(), "scene_id": _i("0-based scene index"),
+        "project_id": _s(), "scene_id": _s("scene_id label from story.json, e.g. '1'"),
         "fields": {"type": "object", "description": "Scene fields to update, e.g. {\"action\": \"...\"}, or {\"dialogue\": [{\"speaker\": \"Name\", \"line\": \"...\", \"delivery\": \"whispered\"}]}"},
     }, ["project_id", "scene_id", "fields"]),
 )
@@ -463,11 +464,13 @@ def tool_update_scene(args: dict) -> Any:
     if not story:
         raise ValueError("Project has no story yet.")
     scenes = story.get("scenes", [])
-    if not (0 <= int(scene_id) < len(scenes)):
-        raise ValueError(f"scene_id {scene_id} out of range (0-{len(scenes) - 1})")
-    scenes[int(scene_id)].update(fields)
+    scene = next((s for s in scenes
+                  if isinstance(s, dict) and str(s.get('scene_id')) == str(scene_id)), None)
+    if scene is None:
+        raise ValueError(f"scene_id {scene_id!r} not found in story")
+    scene.update(fields)
     pm.save_story(project_id, json.dumps(story, ensure_ascii=False, indent=2))
-    return {"updated": True, "scene_id": int(scene_id), "scene": scenes[int(scene_id)]}
+    return {"updated": True, "scene_id": str(scene_id), "scene": scene}
 
 
 @tool(
@@ -490,19 +493,22 @@ def tool_add_scene(args: dict) -> Any:
     if not story:
         raise ValueError("Project has no story yet.")
     scenes = story.setdefault("scenes", [])
+    from core.scene_ids import next_scene_id
+    # scene_id is a stable text label — give the new scene the next free one
+    scene.setdefault("scene_id", next_scene_id(scenes))
     pos = args.get("position")
     scenes.insert(int(pos), scene) if isinstance(pos, int) and 0 <= pos <= len(scenes) else scenes.append(scene)
     from core.story_engine import normalize_scene_ids
     normalize_scene_ids(story)
     pm.save_story(project_id, json.dumps(story, ensure_ascii=False, indent=2))
-    return {"added": True, "scene_id": scenes.index(scene), "total_scenes": len(scenes)}
+    return {"added": True, "scene_id": str(scene.get("scene_id")), "total_scenes": len(scenes)}
 
 
 @tool(
     "delete_scene", "scenes",
     "DANGEROUS: remove a scene from the story. Shots referencing it are NOT removed — "
     "run replan_shots afterwards if needed.",
-    _obj({"project_id": _s(), "scene_id": _i("0-based scene index")}, ["project_id", "scene_id"]),
+    _obj({"project_id": _s(), "scene_id": _s("scene_id label from story.json, e.g. '1'")}, ["project_id", "scene_id"]),
     dangerous=True,
 )
 def tool_delete_scene(args: dict) -> Any:
@@ -512,9 +518,11 @@ def tool_delete_scene(args: dict) -> Any:
     if not story:
         raise ValueError("Project has no story yet.")
     scenes = story.get("scenes", [])
-    if not (0 <= int(scene_id) < len(scenes)):
-        raise ValueError(f"scene_id {scene_id} out of range")
-    removed = scenes.pop(int(scene_id))
+    scene_idx = next((i for i, s in enumerate(scenes)
+                      if isinstance(s, dict) and str(s.get('scene_id')) == str(scene_id)), None)
+    if scene_idx is None:
+        raise ValueError(f"scene_id {scene_id!r} not found in story")
+    removed = scenes.pop(scene_idx)
     from core.story_engine import normalize_scene_ids
     normalize_scene_ids(story)
     pm.save_story(project_id, json.dumps(story, ensure_ascii=False, indent=2))
@@ -526,7 +534,7 @@ def tool_delete_scene(args: dict) -> Any:
     "Queue background image generation for a scene (non-blocking; check the queue tool). "
     "In r2v projects scene backgrounds are reference inputs for every shot in the scene.",
     _obj({
-        "project_id": _s(), "scene_id": _i("0-based scene index"),
+        "project_id": _s(), "scene_id": _s("scene_id label from story.json, e.g. '1'"),
         "prompt": _s("Prompt override (optional)"),
         "background_style": _s("Named style from styles.json"),
         "workflow": _s("ComfyUI workflow override"), "seed": _i(),
@@ -537,8 +545,8 @@ def tool_generate_scene_background(args: dict) -> Any:
     (project_id, scene_id) = _require(args, "project_id", "scene_id")
     request = BackgroundGenerationRequest(
         **{k: args[k] for k in ("prompt", "background_style", "workflow", "seed") if args.get(k) is not None})
-    items = _gen().add_background_to_queue(project_id, int(scene_id), request)
-    return {"queued": True, "scene_id": int(scene_id),
+    items = _gen().add_background_to_queue(project_id, str(scene_id), request)
+    return {"queued": True, "scene_id": str(scene_id),
             "queue_item_ids": [getattr(i, "item_id", None) for i in items]}
 
 
@@ -546,14 +554,14 @@ def tool_generate_scene_background(args: dict) -> Any:
     "generate_scene_narration", "scenes",
     "Start TTS narration generation for one scene (non-blocking background task).",
     _obj({
-        "project_id": _s(), "scene_id": _i(),
+        "project_id": _s(), "scene_id": _s("scene_id label from story.json, e.g. '1'"),
         "tts_method": _s(), "tts_workflow": _s(), "voice": _s(),
     }, ["project_id", "scene_id"]),
 )
 async def tool_generate_scene_narration(args: dict) -> Any:
     (project_id, scene_id) = _require(args, "project_id", "scene_id")
     task = asyncio.create_task(_gen().regenerate_scene_narration(
-        project_id, int(scene_id),
+        project_id, str(scene_id),
         tts_method=args.get("tts_method"), tts_workflow=args.get("tts_workflow"),
         voice=args.get("voice")))
     # Detach but surface immediate failures (bad scene id etc.) within 1s.
@@ -562,7 +570,7 @@ async def tool_generate_scene_narration(args: dict) -> Any:
         await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
     except asyncio.TimeoutError:
         pass
-    return {"started": True, "project_id": project_id, "scene_id": int(scene_id)}
+    return {"started": True, "project_id": project_id, "scene_id": str(scene_id)}
 
 
 # ========================================================= CHARACTERS category
@@ -791,7 +799,7 @@ def tool_update_shot(args: dict) -> Any:
         "video_prompt": _s("Timestamped H3 video prompt (optional)"),
         "narration": _s(), "duration": {"type": "number"},
         "soundfx_prompt": _s("Sound FX prompt (optional; blank = generic sounds)"),
-        "scene_id": _i("0-based scene this shot belongs to"),
+        "scene_id": _s("scene_id label of the scene this shot belongs to (story.json value, e.g. '1')"),
         "position": _i("1-based position to insert AFTER; omit to append"),
     }, ["project_id", "image_prompt", "motion_prompt", "camera"]),
 )
@@ -1559,11 +1567,11 @@ def tool_project_overview(args: dict) -> Any:
     shots = pm.get_shots(project_id) or []
     mode = (meta.get("video_generation_type") or "i2v").lower()
     scenes = [
-        {"scene_id": i, "scene_name": s.get("scene_name"), "location": s.get("location"),
+        {"scene_id": str(s.get("scene_id")), "scene_name": s.get("scene_name"), "location": s.get("location"),
          "characters": s.get("characters"),
          **({"background_ready": bool(s.get("background_image_path"))}
             if mode == "r2v" else {})}
-        for i, s in enumerate(story.get("scenes", []))
+        for s in story.get("scenes", [])
     ]
     overview = {
         "project_id": project_id,

@@ -140,7 +140,8 @@ export default function ProjectDetailPage() {
         config.mode || "comfyui",
         config.workflow || "flux2",
         config.seed === "" ? undefined : config.seed,
-        isPoster
+        isPoster,
+        config.mode === "flow" ? config.flow_model : undefined
       );
       setImageVersion(Date.now());
       queryClient.invalidateQueries({ queryKey: ["project", projectId] });

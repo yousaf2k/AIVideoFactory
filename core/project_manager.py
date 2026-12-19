@@ -464,7 +464,7 @@ class ProjectManager:
                     continue
                 asset_ref = self._project_media_asset_ref(project_id, self.relativize_path(v_path))
                 if asset_ref:
-                    variant_entries.append((v_name, set(v.get('scenes') or []), asset_ref))
+                    variant_entries.append((v_name, {str(s) for s in (v.get('scenes') or [])}, asset_ref))
             if variant_entries:
                 variant_refs_by_name[name.lower()] = variant_entries
         if not display_names and not attach_backgrounds:
@@ -485,7 +485,7 @@ class ProjectManager:
                 return None
             scene_id = shot.get('scene_id')
             for v_name, v_scenes, ref in (variant_refs_by_name.get(lower) or []):
-                if scene_id is not None and scene_id in v_scenes:
+                if scene_id is not None and str(scene_id) in v_scenes:
                     return ref
             return None
 
@@ -642,7 +642,7 @@ class ProjectManager:
                     continue
                 v_ref = self._project_media_asset_ref(project_id, self.relativize_path(v_path))
                 if v_ref:
-                    variant_entries.append((v_name, set(v.get('scenes') or []), v_ref))
+                    variant_entries.append((v_name, {str(s) for s in (v.get('scenes') or [])}, v_ref))
             if variant_entries:
                 char_variant_refs[name] = variant_entries
 
@@ -658,7 +658,7 @@ class ProjectManager:
             if not wanted:
                 scene_id = shot.get('scene_id')
                 for v_name, v_scenes, v_ref in (char_variant_refs.get(display) or []):
-                    if scene_id is not None and scene_id in v_scenes:
+                    if scene_id is not None and str(scene_id) in v_scenes:
                         return v_ref
             return char_ref.get(display)
 
@@ -1267,7 +1267,7 @@ class ProjectManager:
                 'video_seed': shot.get('video_seed'),
                 'soundfx_seed': shot.get('soundfx_seed'),
                 'music_seed': shot.get('music_seed'),
-                'scene_id': shot.get('scene_id', 0),
+                'scene_id': shot.get('scene_id'),
                 'batch_number': shot.get('batch_number', idx),
                 'reference_asset_ids': shot.get('reference_asset_ids', []),
                 'synced_character_asset_refs': shot.get('synced_character_asset_refs', []),

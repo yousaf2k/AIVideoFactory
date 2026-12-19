@@ -17,6 +17,8 @@ import type {
   DirectorPreview,
   GlobalConfig,
   UpdateGlobalConfigRequest,
+  WorkflowStepsEntry,
+  WorkflowStepsMap,
   AssetLibraryInfo,
   AssetTreeNode,
   AssetEntry,
@@ -122,7 +124,8 @@ class ApiClient {
     imageMode?: string,
     imageWorkflow?: string,
     seed?: number,
-    isPoster?: boolean
+    isPoster?: boolean,
+    flowModel?: string
   ): Promise<string> {
     const response = await this.client.post<{ status: string, thumbnail_url: string }>(
       `/api/projects/${projectId}/thumbnail`,
@@ -132,7 +135,8 @@ class ApiClient {
         image_mode: imageMode,
         image_workflow: imageWorkflow,
         seed,
-        is_poster: isPoster || false
+        is_poster: isPoster || false,
+        flow_model: flowModel || undefined
       }
     );
     return response.data.thumbnail_url;
@@ -230,6 +234,7 @@ class ApiClient {
       gemini_model?: string;
       gemini_thinking?: string;
       background_style?: string;
+      flow_model?: string;
     }
   ): Promise<any> {
     const response = await this.client.post(
@@ -291,6 +296,7 @@ class ApiClient {
       gemini_model?: string;
       gemini_thinking?: string;
       background_style?: string;
+      flow_model?: string;
     }
   ): Promise<any> {
     const response = await this.client.post(
@@ -322,7 +328,7 @@ class ApiClient {
     return response.data;
   }
 
-  async useAssetForSceneBackground(projectId: string, sceneId: number, ref: string): Promise<any> {
+  async useAssetForSceneBackground(projectId: string, sceneId: number | string, ref: string): Promise<any> {
     const response = await this.client.post(
       `/api/projects/${projectId}/story/scenes/${sceneId}/use-asset-background`,
       { ref }
@@ -434,7 +440,7 @@ class ApiClient {
 
   async generateSceneMusic(
     projectId: string,
-    sceneId: number,
+    sceneId: number | string,
     config?: { force?: boolean, mode?: string, workflow?: string, prompt_override?: string, seed?: number }
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneId}/generate-music`, config || {});
@@ -442,7 +448,7 @@ class ApiClient {
 
   async generateSceneBackground(
     projectId: string,
-    sceneId: number,
+    sceneId: number | string,
     request?: {
       prompt?: string;
       negative_prompt?: string;
@@ -452,6 +458,7 @@ class ApiClient {
       background_style?: string;
       template?: string;
       template_values?: Record<string, string>;
+      flow_model?: string;
     }
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneId}/generate-background`, request || {});
@@ -474,7 +481,7 @@ class ApiClient {
 
   async uploadSceneMusic(
     projectId: string,
-    sceneId: number,
+    sceneId: number | string,
     file: File
   ): Promise<{ music_path: string }> {
     const formData = new FormData();
@@ -491,7 +498,7 @@ class ApiClient {
     await this.client.delete(`/api/projects/${projectId}/shots/${shotIdOrIndex}/music`);
   }
 
-  async deleteSceneMusic(projectId: string, sceneId: number): Promise<{ deleted: string[] }> {
+  async deleteSceneMusic(projectId: string, sceneId: number | string): Promise<{ deleted: string[] }> {
     const response = await this.client.delete<{ status: string; deleted: string[] }>(
       `/api/projects/${projectId}/story/scenes/${sceneId}/music`
     );
@@ -568,41 +575,42 @@ class ApiClient {
     return response.data;
   }
 
-  // Narration API
+  // Narration API — sceneId is the scene's scene_id label from story.json
+  // ('1', '2', ... for new projects; legacy numbers still work)
   async generateSceneNarration(
     projectId: string,
-    sceneIndex: number,
+    sceneId: number | string,
     request: { tts_method?: string, tts_workflow?: string, voice?: string, seed?: number }
   ): Promise<void> {
-    await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneIndex}/generate-narration`, request);
+    await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneId}/generate-narration`, request);
   }
 
-  async cancelSceneNarration(projectId: string, sceneIndex: number): Promise<void> {
-    await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneIndex}/cancel-narration`);
+  async cancelSceneNarration(projectId: string, sceneId: number | string): Promise<void> {
+    await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneId}/cancel-narration`);
   }
 
-  async deleteSceneNarration(projectId: string, sceneIndex: number): Promise<{ deleted: string[] }> {
-    const response = await this.client.delete(`/api/projects/${projectId}/story/scenes/${sceneIndex}/narration`);
+  async deleteSceneNarration(projectId: string, sceneId: number | string): Promise<{ deleted: string[] }> {
+    const response = await this.client.delete(`/api/projects/${projectId}/story/scenes/${sceneId}/narration`);
     return response.data;
   }
 
   async batchGenerateNarration(
     projectId: string,
-    sceneIndices: number[],
+    sceneIds: (number | string)[],
     config?: { tts_method?: string, tts_workflow?: string, voice?: string, seed?: number }
   ): Promise<void> {
     await this.client.post(`/api/projects/${projectId}/story/batch-generate-narration`, {
-      scene_indices: sceneIndices,
+      scene_indices: sceneIds,
       ...config
     });
   }
 
   async selectSceneNarration(
     projectId: string,
-    sceneIndex: number,
+    sceneId: number | string,
     narrationPath: string
   ): Promise<void> {
-    await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneIndex}/select-narration`, {
+    await this.client.post(`/api/projects/${projectId}/story/scenes/${sceneId}/select-narration`, {
       narration_path: narrationPath
     });
   }
@@ -700,7 +708,7 @@ class ApiClient {
       max_shots?: number;
       shots_director: string;
       max_shot_duration?: number;
-      scene_id?: number;
+      scene_id?: number | string;
     }
   ): Promise<any> {
     const response = await this.client.post(`/api/projects/${projectId}/shots/replan`, data);
@@ -799,6 +807,21 @@ class ApiClient {
   async listWorkflows(): Promise<Record<string, any[]>> {
     const response = await this.client.get<Record<string, any[]>>('/api/config/workflows');
     return response.data;
+  }
+
+  // Per-workflow Steps overrides (defaults from the workflow JSONs + saved values)
+  async getWorkflowSteps(): Promise<WorkflowStepsMap> {
+    const response = await this.client.get<WorkflowStepsMap>('/api/config/workflow-steps');
+    return response.data;
+  }
+
+  async saveWorkflowSteps(category: string, workflow: string, steps: number | null): Promise<WorkflowStepsEntry | null> {
+    const response = await this.client.put<{ steps: WorkflowStepsEntry | null }>('/api/config/workflow-steps', {
+      category,
+      workflow,
+      steps,
+    });
+    return response.data.steps;
   }
 
   async getWorkflowContent(category: string, filename: string): Promise<string> {

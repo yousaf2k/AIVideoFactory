@@ -25,7 +25,7 @@ interface CharacterReferenceUploadProps {
    *  on toggle so the shot reference sync picks them up right away) */
   onSaveCharacter?: (next: Character) => Promise<void>;
   /** Story scenes for the variant scene-assignment picker */
-  scenes?: Array<{ scene_id?: number; location?: string }>;
+  scenes?: Array<{ scene_id?: number | string; location?: string }>;
 }
 
 /** Variant-map keys are namespaced so named sheet variants never collide with
@@ -267,6 +267,7 @@ export default function CharacterReferenceUpload({
         image_mode: options.mode,
         image_workflow: options.workflow,
         seed: options.seed ? Number(options.seed) : undefined,
+        flow_model: options.mode === "flow" ? options.flow_model : undefined,
         gemini_mode: options.gemini_mode,
         gemini_model: options.gemini_model,
         gemini_thinking: options.gemini_thinking,
@@ -589,15 +590,16 @@ export default function CharacterReferenceUpload({
                     <summary className="cursor-pointer text-muted-foreground">
                       Used on: {v.scenes && v.scenes.length > 0
                         ? v.scenes.map(sid => {
-                            const sc = scenes.find(x => x.scene_id === sid);
-                            return `#${(sid ?? 0) + 1}${sc?.location ? ` ${sc.location}` : ''}`;
+                            const sc = scenes.find(x => String(x.scene_id) === String(sid));
+                            const num = sc ? scenes.indexOf(sc) + 1 : sid;
+                            return `#${num}${sc?.location ? ` ${sc.location}` : ''}`;
                           }).join(', ')
                         : 'no scenes (manual override only)'}
                     </summary>
                     <div className="mt-1 grid grid-cols-2 gap-1">
-                      {scenes.map(sc => {
-                        const sid = sc.scene_id ?? 0;
-                        const checked = (v.scenes || []).includes(sid);
+                      {scenes.map((sc, scIdx) => {
+                        const sid = String(sc.scene_id ?? scIdx);
+                        const checked = (v.scenes || []).some(x => String(x) === sid);
                         return (
                           <label key={sid} className="flex items-center gap-1.5 cursor-pointer">
                             <input
@@ -608,9 +610,17 @@ export default function CharacterReferenceUpload({
                                   ...character,
                                   variants: (character.variants || []).map(x => {
                                     if (x.name !== v.name) return x;
-                                    const set = new Set(x.scenes || []);
+                                    const set = new Set((x.scenes || []).map(y => String(y)));
                                     if (checked) set.delete(sid); else set.add(sid);
-                                    return { ...x, scenes: Array.from(set).sort((a, b) => a - b) };
+                                    const nums: number[] = [];
+                                    const labels: string[] = [];
+                                    set.forEach(y => {
+                                      const n = Number(y);
+                                      if (Number.isFinite(n) && y.trim() !== '') nums.push(n); else labels.push(y);
+                                    });
+                                    nums.sort((a, b) => a - b);
+                                    labels.sort();
+                                    return { ...x, scenes: [...nums.map(n => String(n)), ...labels] };
                                   })
                                 };
                                 onCharacterChange(next);
@@ -625,8 +635,8 @@ export default function CharacterReferenceUpload({
                               }}
                               className="accent-primary"
                             />
-                            <span className="truncate text-[10px] text-muted-foreground" title={`${sid + 1}. ${sc.location || ''}`}>
-                              <span className="font-semibold text-foreground/80">#{sid + 1}</span> {sc.location}
+                            <span className="truncate text-[10px] text-muted-foreground" title={`${scIdx + 1}. ${sc.location || ''}`}>
+                              <span className="font-semibold text-foreground/80">#{scIdx + 1}</span> {sc.location}
                             </span>
                           </label>
                         );

@@ -49,10 +49,14 @@ import {
   imageOptionsToRequest,
   useImageGenerationOptions,
 } from '@/components/shots/ImageGenerationOptions';
+import { StepsInput } from '@/components/ui/steps-input';
+import { useConfig } from '@/hooks/useDirectors';
+import { useStepsField, useWorkflowSteps } from '@/hooks/useWorkflowSteps';
 import { flattenTree, humanizeCat } from './assetUtils';
 import { extractError } from './AssetDetailView';
 import type { AssetGenerationStatus, AssetEntry, GenerateAssetRequest } from '@/types';
 import { cn } from '@/lib/utils';
+import { TEMPLATE_FIELD_RE, fieldTokenRe, normalizeFieldBody } from '@/lib/templateFields';
 
 const KINDS: { value: GenerateAssetRequest['kind']; label: string; letter: string; icon: typeof ImageIcon }[] = [
   { value: 'image', label: 'Image', letter: 'i', icon: ImageIcon },
@@ -65,6 +69,24 @@ const KIND_LETTER: Record<string, string> = { image: 'i', video: 'v', audio: 'a'
 // localStorage key scoping for the shared image options — the asset dialog
 // persists its mode/workflow/Gemini picks the same way project dialogs do.
 const ASSET_OPTIONS_KEY = 'assets';
+
+// Persisted template settings for this dialog: the last-used template
+// (category + asset ref) and its per-template placeholder values, so the
+// user's dropdown picks survive closing the dialog and page reloads.
+const TPL_STATE_KEY = 'asset_generate_template';
+interface TplState {
+  cat?: string;
+  ref?: string;
+  values?: Record<string, Record<string, string>>;
+}
+
+function loadTplState(): TplState {
+  try {
+    return JSON.parse(localStorage.getItem(TPL_STATE_KEY) || '{}') as TplState;
+  } catch {
+    return {}; // persistence is best-effort
+  }
+}
 
 interface GenerateAssetDialogProps {
   open: boolean;
@@ -105,6 +127,17 @@ export default function GenerateAssetDialog({
   // (mode, workflow, seed, Gemini Web model/thinking, Flow info).
   const imgOpts = useImageGenerationOptions(ASSET_OPTIONS_KEY, open && kind === 'image');
 
+  // Per-workflow Steps for the video kind (saved server-side per workflow)
+  const { data: globalConfig } = useConfig();
+  const { data: stepsMap } = useWorkflowSteps();
+  const videoSteps = useStepsField(stepsMap, 'video', globalConfig);
+
+  useEffect(() => {
+    if (!open || kind !== 'video') return;
+    videoSteps.sync(workflow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, kind, workflow, stepsMap, videoSteps.sync]);
+
   // Prompt template — a 't' (Templates) text asset with {placeholder} fields.
   // When one is selected its filled text replaces the free-form prompt.
   const [tplCat, setTplCat] = useState('t');
@@ -130,11 +163,13 @@ export default function GenerateAssetDialog({
 
   // Template with every filled field substituted; blanks stay literal.
   // {Name} tokens take their value from the title, not tplValues.
+  // fieldTokenRe tolerates the template's own whitespace, so multi-line
+  // tokens fill like the single-line form.
   const filledTemplate = useMemo(
     () =>
       fields.reduce((text, f) => {
         const val = isNameField(f) ? title.trim() : (tplValues[f.raw] ?? '').trim();
-        return val ? text.split(`{${f.raw}}`).join(val) : text;
+        return val ? text.replace(fieldTokenRe(f.raw), () => val) : text;
       }, tplContent),
     [fields, tplContent, tplValues, title]
   );
@@ -154,7 +189,40 @@ export default function GenerateAssetDialog({
   const workflowOptions =
     kind === 'video' ? options?.video_workflows : kind === 'audio' ? options?.soundfx_workflows : undefined;
 
-  // Reset the form whenever the dialog opens
+  // Persist the template selection + per-template placeholder values (the
+  // values map is kept per template ref so switching back and forth between
+  // templates restores each one's picks).
+  const persistTplState = (cat: string, ref: string, values: Record<string, Record<string, string>>) => {
+    try {
+      const state: TplState = { cat, ref, values };
+      localStorage.setItem(TPL_STATE_KEY, JSON.stringify(state));
+    } catch {
+      // persistence is best-effort
+    }
+  };
+
+  // Template pickers — persist the choice; switching template restores that
+  // template's remembered values (blank when never used).
+  const selectTplCat = (v: string) => {
+    setTplCat(v);
+    setTplRef('none');
+    setTplValues({});
+    persistTplState(v, 'none', loadTplState().values ?? {});
+  };
+  const selectTplRef = (ref: string) => {
+    setTplRef(ref);
+    const values = ref === 'none' ? {} : (loadTplState().values?.[ref] ?? {});
+    setTplValues(values);
+    persistTplState(tplCat, ref, { ...loadTplState().values, [ref]: values });
+  };
+  const updateTplValue = (raw: string, value: string) => {
+    const next = { ...tplValues, [raw]: value };
+    setTplValues(next);
+    persistTplState(tplCat, tplRef, { ...loadTplState().values, [tplRef]: next });
+  };
+
+  // Reset the per-generation inputs whenever the dialog opens; the template
+  // selection and its field values are user settings — restored instead.
   useEffect(() => {
     if (!open) return;
     setPrompt('');
@@ -165,29 +233,48 @@ export default function GenerateAssetDialog({
     setImageRef('');
     setVideoRef('');
     setRefRefs([]);
-    setTplRef('none');
-    setTplValues({});
+    const saved = loadTplState();
+    if (saved.cat) setTplCat(saved.cat);
+    const ref = saved.ref || 'none';
+    setTplRef(ref);
+    setTplValues((ref !== 'none' && saved.values?.[ref]) || {});
   }, [open]);
 
-  // Switching template file (or category) restarts the placeholder values
-  useEffect(() => {
-    setTplValues({});
-  }, [tplRef]);
-
   // Dropdown fields default to their first option so the filled template is
-  // immediately valid; free-text fields stay blank (blank stays literal).
-  // {Name} is skipped — it's driven by the title. tplValues is deliberately
-  // not a dependency — only missing keys are filled.
+  // immediately valid; restored values win, but a value that is no longer a
+  // choice of the template falls back to the default. Free-text fields stay
+  // blank (blank stays literal). {Name} is skipped — it's driven by the
+  // title. tplValues is deliberately not a dependency — only missing or
+  // invalid keys are filled.
   useEffect(() => {
     if (!templateActive) return;
     const defaults: Record<string, string> = {};
     for (const f of fields) {
       if (isNameField(f)) continue;
-      if (f.options.length > 0 && tplValues[f.raw] === undefined) defaults[f.raw] = f.options[0];
+      if (f.options.length > 0) {
+        const cur = tplValues[f.raw];
+        if (cur === undefined || (cur !== '' && !f.options.includes(cur))) {
+          defaults[f.raw] = f.options[0];
+        }
+      }
     }
     if (Object.keys(defaults).length > 0) setTplValues((v) => ({ ...v, ...defaults }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fields, templateActive]);
+
+  // A saved template/category that no longer exists in the library falls
+  // back to free prompt / the root Templates category.
+  useEffect(() => {
+    if (!open) return;
+    if (tplCatOptions.length > 0 && !tplCatOptions.some((o) => o.value === tplCat)) {
+      selectTplCat('t');
+      return;
+    }
+    if (tplRef !== 'none' && tplEntries.length > 0 && !tplEntries.some((e) => e.ref === tplRef)) {
+      selectTplRef('none');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tplCat, tplCatOptions, tplRef, tplEntries]);
 
   // Keep the target category valid for the chosen kind; prefer the browsed category
   useEffect(() => {
@@ -199,10 +286,12 @@ export default function GenerateAssetDialog({
 
   const busy = startMutation.isPending;
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     // Template mode sends the filled template; free mode sends the textarea
     const finalPrompt = (templateActive ? filledTemplate : prompt).trim();
     if (!finalPrompt) return;
+    // Persist pending Steps edits before the backend picks the workflow up
+    await Promise.all([videoSteps.flush(), imgOpts.steps.flush()]);
     const request: GenerateAssetRequest = {
       kind,
       prompt: finalPrompt,
@@ -334,10 +423,7 @@ export default function GenerateAssetDialog({
               <div className="grid grid-cols-2 gap-2">
                 <Select
                   value={tplCat}
-                  onValueChange={(v) => {
-                    setTplCat(v);
-                    setTplRef('none');
-                  }}
+                  onValueChange={selectTplCat}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -353,7 +439,7 @@ export default function GenerateAssetDialog({
                     ))}
                   </SelectContent>
                 </Select>
-                <Select value={tplRef} onValueChange={setTplRef}>
+                <Select value={tplRef} onValueChange={selectTplRef}>
                   <SelectTrigger>
                     <SelectValue placeholder="Select template…" />
                   </SelectTrigger>
@@ -394,7 +480,7 @@ export default function GenerateAssetDialog({
                     {f.options.length > 0 ? (
                       <Select
                         value={tplValues[f.raw] ?? f.options[0]}
-                        onValueChange={(v) => setTplValues((vals) => ({ ...vals, [f.raw]: v }))}
+                        onValueChange={(v) => updateTplValue(f.raw, v)}
                       >
                         <SelectTrigger>
                           <SelectValue />
@@ -410,7 +496,7 @@ export default function GenerateAssetDialog({
                     ) : (
                       <Input
                         value={tplValues[f.raw] ?? ''}
-                        onChange={(e) => setTplValues((vals) => ({ ...vals, [f.raw]: e.target.value }))}
+                        onChange={(e) => updateTplValue(f.raw, e.target.value)}
                         placeholder={f.name}
                       />
                     )}
@@ -445,7 +531,7 @@ export default function GenerateAssetDialog({
                           const filled = filledTemplate.trim();
                           if (!filled) return;
                           setPrompt(filled);
-                          setTplRef('none'); // reveals the free-form textarea
+                          selectTplRef('none'); // reveals the free-form textarea
                         }}
                         className="normal-case text-[10px] text-primary hover:underline"
                         title="Copy this prompt into the free-form prompt box for direct editing"
@@ -529,6 +615,7 @@ export default function GenerateAssetDialog({
                 onSelectGeminiModel={imgOpts.selectGeminiModel}
                 onSelectGeminiThinking={imgOpts.selectGeminiThinking}
                 onSelectFlowModel={imgOpts.selectFlowModel}
+                steps={imgOpts.steps}
               />
             )}
 
@@ -568,6 +655,17 @@ export default function GenerateAssetDialog({
                   </SelectContent>
                 </Select>
               </div>
+            )}
+
+            {/* Video Steps — saved per workflow; reset restores the workflow default */}
+            {kind === 'video' && videoSteps.hasSteps && (
+              <StepsInput
+                label="Video Steps"
+                value={videoSteps.value}
+                onChange={videoSteps.setSteps}
+                defaultValue={videoSteps.defaultSteps}
+                hint="Saved for this workflow; the arrow button restores the workflow default."
+              />
             )}
 
           </div>
@@ -621,14 +719,15 @@ interface TemplateField {
  * Parse {placeholder} tokens in first-appearance order, deduped.
  * "{Style:Studio Ghibli|3D Pixar|2D Anime}" -> name "Style", dropdown options
  * ["Studio Ghibli", "3D Pixar", "2D Anime"]; "{subject}" -> free text.
- * The colon splits once, so values may contain colons ("16:9").
+ * The colon splits once, so values may contain colons ("16:9"). Tokens may
+ * span multiple lines — whitespace folds away via normalizeFieldBody.
  */
 function parseTemplateFields(content: string): TemplateField[] {
   if (!content) return [];
   const seen = new Set<string>();
   const out: TemplateField[] = [];
-  for (const m of content.matchAll(/\{([^{}\n]+?)\}/g)) {
-    const raw = m[1].trim();
+  for (const m of content.matchAll(TEMPLATE_FIELD_RE)) {
+    const raw = normalizeFieldBody(m[1]);
     if (!raw || seen.has(raw)) continue;
     seen.add(raw);
     const colon = raw.indexOf(':');

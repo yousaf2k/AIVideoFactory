@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { sceneDisplayNumber } from '@/lib/sceneIds';
 import { Checkbox } from '@/components/ui/checkbox';
 import AssetFolderTree from './AssetFolderTree';
 import { TYPE_META } from './assetUtils';
@@ -461,7 +462,7 @@ function StoryRefsTab({
       key: `scene-${s.scene_id ?? i}`,
       entry: storyRefEntry(
         projectId,
-        `Scene ${(s.scene_id ?? i) + 1} background${s.location ? ` — ${s.location.slice(0, 40)}` : ''}`,
+        `Scene ${sceneDisplayNumber(scenes, s.scene_id) ?? i + 1} background${s.location ? ` — ${s.location.slice(0, 40)}` : ''}`,
         s.background_image_path
       ),
     })),

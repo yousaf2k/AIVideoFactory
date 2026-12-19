@@ -1,9 +1,11 @@
 """
 Pydantic models for story data
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any
 from enum import IntEnum
+
+from web_ui.backend.models.scene_id import scene_id_validator, coerce_scene_id_list
 
 
 class ProjectType(IntEnum):
@@ -42,13 +44,16 @@ class CharacterVariant(BaseModel):
     name: str = Field(..., description="Variant name, unique per character (e.g. 'battle-worn')")
     image_prompt: Optional[str] = Field(default=None, description="Full sheet prompt for this look")
     reference_image_path: Optional[str] = Field(default=None, description="Path to this variant's reference sheet image")
-    scenes: List[int] = Field(default_factory=list, description="Scene IDs where this variant auto-applies (empty = manual only)")
+    scenes: List[str] = Field(default_factory=list, description="scene_id labels (text) where this variant auto-applies (empty = manual only)")
+
+    # Legacy variant lists hold plain numbers — coerce to text labels
+    _coerce_scenes = field_validator('scenes', mode='before')(coerce_scene_id_list)
 
 
 class Character(BaseModel):
     """Character model for ThenVsNow projects"""
     name: str = Field(..., description="Character/Actor name")
-    scene_id: Optional[int] = Field(default=0, description="Scene ID this character belongs to")
+    scene_id: Optional[str] = Field(default=None, description="scene_id label of the scene this character belongs to (text)")
     then_prompt: Optional[str] = Field(default=None, description="Prompt for THEN image (original appearance)")
     now_prompt: Optional[str] = Field(default=None, description="Prompt for NOW image (current appearance)")
     meeting_prompt: Optional[str] = Field(default=None, description="Prompt for meeting video")
@@ -65,6 +70,9 @@ class Character(BaseModel):
     personality: Optional[str] = Field(default=None, description="Character personality")
     attire: Optional[str] = Field(default=None, description="Character attire")
     variants: Optional[List[CharacterVariant]] = Field(default=None, description="Alternate reference sheets (outfits, weapon states); a variant whose 'scenes' list contains a shot's scene replaces the base sheet there")
+
+    # Legacy stories store the character's scene_id as a number — coerce to text
+    _coerce_scene = scene_id_validator('scene_id')
 
 
 class Prop(BaseModel):
@@ -179,11 +187,14 @@ class GenerateSceneMusicRequest(BaseModel):
 
 class BatchGenerateNarrationRequest(BaseModel):
     """Request to batch generate narration for multiple scenes"""
-    scene_indices: List[int] = Field(..., description="List of 0-based scene indices")
+    scene_indices: List[str] = Field(..., description="List of scene_id labels from story.json (text; e.g. '1', '2', ...)")
     tts_method: Optional[str] = None
     tts_workflow: Optional[str] = None
     voice: Optional[str] = None
     seed: Optional[int] = Field(default=None, description="Specific ComfyUI TTS seed applied to every scene (None = per-scene sticky seeds)")
+
+    # Legacy callers send plain numbers — coerce to text labels
+    _coerce_indices = field_validator('scene_indices', mode='before')(coerce_scene_id_list)
 
 
 class SelectSceneNarrationRequest(BaseModel):
@@ -201,5 +212,6 @@ class BackgroundGenerationRequest(BaseModel):
     workflow: Optional[str] = Field(default=None, description="ComfyUI workflow override")
     image_model: Optional[str] = Field(default=None, description="Image model selection")
     background_style: Optional[str] = Field(default=None, description="Named-style text (styles.json) appended to the end of the background prompt")
+    flow_model: Optional[str] = Field(default=None, description="Exact Flow model picker value (mode 'flow' image generations)")
     template: Optional[str] = Field(default=None, description="System sheet prompt template name (templates/ folder, Backgrounds kind) — rendered with {description}/{Style} filled, replaces the built-in grid")
     template_values: Optional[Dict[str, str]] = Field(default=None, description="User-filled template placeholder values (e.g. the chosen Style)")

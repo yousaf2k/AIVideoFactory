@@ -36,7 +36,7 @@
   },
   "scenes": [
     {
-      "scene_id": 0,
+      "scene_id": "1",
       "scene_name": "Main Cast - The Rooftop",
       "location": "Government Building Rooftop - The Bullet Time Scene",
       "set_prompt": "RECREATION OF THE ICONIC ROOFTOP SET. Grey concrete roof, pebble textures, circular HVAC vents, and the green-tinted city skyline of Sydney/The Matrix in the background. Partial soundstage walls with blue-screen panels visible at the far edges. A 360-degree camera rig (bullet time setup) is positioned in the background. STRAIGHT-ON EYE-LEVEL CAMERA, PERFECTLY CENTERED SYMMETRICAL FRAMING, TRIPOD-MOUNTED CAMERA PERSPECTIVE, NO TILT, NO DUTCH ANGLE, NO SIDE ANGLE. MEDIUM-WIDE CENTERED COMPOSITION. BALANCED LEFT-TO-RIGHT VISUAL WEIGHT. LIGHTING: Overcast daylight with a subtle green tint, studio lighting rigs visible but natural. PRODUCTION CREW: 3 crew members adjusting the bullet time cameras, one gaffer holding a reflector. RENDERING STYLE: Ultra-realistic, hyper-detailed, photorealistic textures, 4K cinematic.",
@@ -47,7 +47,7 @@
       "scene_duration": 45
     },
     {
-      "scene_id": 1,
+      "scene_id": "2",
       "scene_name": "Supporting Cast - The Construct",
       "location": "The Construct - White Loading Room",
       "set_prompt": "MINIMALIST WHITE INFINITE SPACE WITH ARMCHAIRS. Stark white endless room with grid pattern on floor, two mismatched armchairs (red velvet sofa, worn leather armchair) and an old television set. Film cameras and lighting equipment visible at edges. STRAIGHT-ON EYE-LEVEL CAMERA, PERFECTLY CENTERED SYMMETRICAL FRAMING, TRIPOD PERSPECTIVE. Soft diffuse white lighting, subtle studio atmosphere. PRODUCTION CREW: 2 crew members adjusting monitors near cameras. RENDERING STYLE: Ultra-realistic, hyper-detailed, photorealistic textures, 4K cinematic.",
@@ -61,7 +61,7 @@
   "characters": [
     {
       "name": "Actor Name as Character Name",
-      "scene_id": 0,
+      "scene_id": "1",
       "then_age": 25,
       "now_age": 55,
       "then_prompt": "Close-up selfie of young [Character Name] from [Movie Title] in original attire, period-accurate costume, iconic character pose on movie set. [Character Name] holding the smartphone (iPhone 15 Pro Max with titanium frame and triple camera system clearly visible) for the selfie. STRAIGHT-ON EYE-LEVEL CAMERA, PERFECTLY CENTERED SYMMETRICAL FRAMING, STRICTLY CLOSE-UP SELFIE SHOT. ABSOLUTELY NO LEGS OR SHOES VISIBLE. Cinematic lighting, film grain texture, stylish and nostalgic expression.",

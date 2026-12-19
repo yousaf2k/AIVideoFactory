@@ -20,6 +20,8 @@ import logging
 import os
 import re
 
+from core.scene_ids import scene_file_tag
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PHOTOREAL_STYLE = (
@@ -303,7 +305,7 @@ def ensure_background_sheets(project_manager, project_id, force=False, **gen_kwa
         prompt = background_grid_prompt(
             background_base_text(scene), gen_kwargs.get('aspect_ratio') or "16:9")
         path = _generate_sheet(project_manager, project_id, "backgrounds",
-                               f"background_{sid:03d}", prompt, **gen_kwargs)
+                               f"background_{scene_file_tag(sid)}", prompt, **gen_kwargs)
         if not path:
             continue
         rel = project_manager.relativize_path(path)

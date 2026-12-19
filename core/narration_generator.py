@@ -411,6 +411,10 @@ def _generate_with_comfyui(script, output_path, workflow_name, voice, seed=None)
             else:
                 logger.warning(f"TTS workflow '{workflow_name}' has no seed node; seed {seed} not applied")
 
+        # Per-workflow saved Steps override (workflow_steps.json)
+        from core.workflow_steps import apply_saved_steps
+        apply_saved_steps(workflow, workflow_config, 'tts', workflow_name)
+
         # Submit to ComfyUI
         result = submit(workflow)
         prompt_id = result.get('prompt_id')
@@ -548,7 +552,8 @@ def generate_scene_narration(project_id, scene_id, text, tts_method=None, tts_wo
 
     Args:
         project_id: Project identifier
-        scene_id: 0-based scene ID
+        scene_id: The scene's scene_id label from story.json ('1', '2', ...
+            for new projects; legacy projects store plain numbers)
         text: Narration text
         tts_method: Optional override for TTS method
         tts_workflow: Optional override for TTS workflow
@@ -559,23 +564,24 @@ def generate_scene_narration(project_id, scene_id, text, tts_method=None, tts_wo
         Dictionary with status and paths
     """
     from core.project_manager import ProjectManager
+    from core.scene_ids import scene_file_tag
     project_mgr = ProjectManager()
-    
+
     # Defaults from config
     tts_method = tts_method or config.TTS_METHOD
     tts_workflow = tts_workflow or config.TTS_WORKFLOW
     voice = voice or config.TTS_VOICE
     narration_dir = os.path.join(project_mgr.get_project_dir(project_id), "narration")
     os.makedirs(narration_dir, exist_ok=True)
-    
-    # 1-based index for filename
-    display_index = scene_id + 1
-    
+
+    # File tag derived from the scene_id label itself ('1' -> '001')
+    display_index = scene_file_tag(scene_id)
+
     # Version discovery
     import glob
-    pattern = os.path.join(narration_dir, f"scene_{display_index:03d}_*.wav")
+    pattern = os.path.join(narration_dir, f"scene_{display_index}_*.wav")
     existing_files = glob.glob(pattern)
-    
+
     version = 1
     if existing_files:
         versions = []
@@ -587,10 +593,10 @@ def generate_scene_narration(project_id, scene_id, text, tts_method=None, tts_wo
                 continue
         if versions:
             version = max(versions) + 1
-            
-    filename = f"scene_{display_index:03d}_{version:03d}.wav"
+
+    filename = f"scene_{display_index}_{version:03d}.wav"
     output_path = os.path.join(narration_dir, filename)
-    
+
     print(f"\n[NARRATION] Generating Scene {display_index} version {version}...")
     
     generated_path = generate_narration_audio(

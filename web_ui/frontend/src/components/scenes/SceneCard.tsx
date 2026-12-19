@@ -31,6 +31,8 @@ import { useGenerateSceneNarration, useSelectSceneNarration, useCancelSceneNarra
 import { useProject } from "@/hooks/useProjects";
 import { useConfig } from "@/hooks/useDirectors";
 import { SeedInput } from "@/components/ui/seed-input";
+import { StepsInput } from "@/components/ui/steps-input";
+import { useStepsField, useWorkflowSteps } from "@/hooks/useWorkflowSteps";
 import { GenerationDialog } from "@/components/shots/GenerationDialog";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
@@ -74,6 +76,9 @@ export function SceneCard({
   const ttsWorkflows = globalConfig?.available_tts_workflows?.length
     ? globalConfig.available_tts_workflows
     : ["default"];
+  // Per-workflow TTS Steps override (saved server-side in workflow_steps.json)
+  const { data: stepsMap } = useWorkflowSteps();
+  const ttsSteps = useStepsField(stepsMap, "tts", globalConfig);
 
   useEffect(() => {
     if (isGenDialogOpen) {
@@ -81,6 +86,13 @@ export function SceneCard({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGenDialogOpen]);
+
+  // TTS Steps follow the selected workflow (and refresh once the steps map loads)
+  useEffect(() => {
+    if (!isGenDialogOpen) return;
+    ttsSteps.sync(ttsMethod === "comfyui" ? ttsWorkflow : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGenDialogOpen, ttsMethod, ttsWorkflow, stepsMap, ttsSteps.sync]);
 
   const generateNarration = useGenerateSceneNarration(projectId!);
   const selectNarration = useSelectSceneNarration(projectId!);
@@ -103,9 +115,11 @@ export function SceneCard({
     setIsEditing(false);
   };
 
-  const handleGenerate = () => {
+  const handleGenerate = async () => {
+    // Persist pending Steps edits before the backend picks the workflow up
+    await ttsSteps.flush();
     generateNarration.mutate({
-      sceneIndex: index,
+      sceneId: scene.scene_id ?? index,
       config: {
         tts_method: ttsMethod,
         tts_workflow: ttsMethod === "comfyui" ? ttsWorkflow : undefined,
@@ -117,7 +131,7 @@ export function SceneCard({
   };
 
   const handleDeleteNarration = () => {
-    deleteNarration.mutate(index, {
+    deleteNarration.mutate(scene.scene_id ?? index, {
       onSuccess: () => toast.success(`Narration deleted for Scene ${index + 1}`),
       onError: () => toast.error("Failed to delete narration"),
     });
@@ -392,6 +406,21 @@ export function SceneCard({
                       </div>
                     )}
 
+                    {ttsMethod === "comfyui" && ttsSteps.hasSteps && (
+                      <div className="grid grid-cols-4 items-start gap-4">
+                        <label className="text-right text-sm pt-1">Steps</label>
+                        <div className="col-span-3">
+                          <StepsInput
+                            label=""
+                            value={ttsSteps.value}
+                            onChange={ttsSteps.setSteps}
+                            defaultValue={ttsSteps.defaultSteps}
+                            hint="Saved for this workflow; the arrow button restores the workflow default."
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     {ttsMethod === "comfyui" && (
                       <div className="grid grid-cols-4 items-start gap-4">
                         <label className="text-right text-sm pt-1">Seed</label>
@@ -629,7 +658,7 @@ export function SceneCard({
               {scene.narration_paths && scene.narration_paths.length > 1 && (
                 <Select
                   value={scene.narration_path}
-                  onValueChange={(val) => selectNarration.mutate({ sceneIndex: index, narrationPath: val })}
+                  onValueChange={(val) => selectNarration.mutate({ sceneId: scene.scene_id ?? index, narrationPath: val })}
                 >
                   <SelectTrigger className="h-8 w-auto min-w-[120px] text-xs py-0 px-2 rounded-full">
                     <SelectValue placeholder="Variations" />

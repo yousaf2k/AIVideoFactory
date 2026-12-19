@@ -10,6 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Scene, Shot } from "@/types";
 import { cn, getMediaUrl } from "@/lib/utils";
+import { findSceneBySceneId, sceneDisplayNumber } from "@/lib/sceneIds";
 import {
   Play,
   Pause,
@@ -43,13 +44,10 @@ export function extractPreviewClips(shots: Shot[], scenes?: Scene[]): PreviewCli
     const poster = getMediaUrl(
       shot.image_path || shot.then_image_path || shot.now_image_path || null
     ) || null;
-    const sceneLabel =
-      shot.scene_id !== undefined &&
-      shot.scene_id !== null &&
-      scenes &&
-      scenes[shot.scene_id]
-        ? `Scene ${shot.scene_id + 1}`
-        : undefined;
+    const scene = findSceneBySceneId(scenes, shot.scene_id);
+    const sceneLabel = scene && scenes
+      ? `Scene ${sceneDisplayNumber(scenes, scene.scene_id)}`
+      : undefined;
     const estDuration = shot.duration && shot.duration > 0 ? shot.duration : 5;
 
     if (shot.video_path) {

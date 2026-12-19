@@ -42,7 +42,7 @@ VIDEO_WORKFLOW = "wan22_workflow"
 
 **Workflows and node IDs are auto-discovered.** `workflow/video/` and
 `workflow/image/` are scanned on startup; node IDs are detected from title tags
-(`[prompt]`, `[image_in]`, `[video_out]`, `[seed]`, `[ref_N]` for video;
+(`[prompt]`, `[image_in]`, `[video_out]`, `[seed]`, `[steps]`, `[ref_N]` for video;
 `[positive]`, `[negative]`, `[ksampler]`, `[vae]`, `[save]` for images) or, when a
 node is untagged, from class-type heuristics. There are no global node-ID settings
 to maintain in `config.py` — to add a workflow, drop the JSON (API format
